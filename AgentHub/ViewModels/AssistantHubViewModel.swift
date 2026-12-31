@@ -5,6 +5,7 @@ import UIKit
 @MainActor
 final class AssistantHubViewModel: ObservableObject {
     private static let filename = "assistants.json"
+    private static let v12PresetMigrationKey = "agenthub.presets.v1_2_migrated"
 
     @Published var assistants: [AIAssistant] = []
     @Published var selectedAssistantID: UUID?
@@ -25,8 +26,10 @@ final class AssistantHubViewModel: ObservableObject {
     func loadAssistants() {
         if let saved = JSONFileStore.shared.load([AIAssistant].self, from: Self.filename), !saved.isEmpty {
             assistants = saved
+            migrateNewPresetsIfNeeded()
         } else {
             assistants = AIAssistant.defaultPresets
+            UserDefaults.standard.set(true, forKey: Self.v12PresetMigrationKey)
             persist()
         }
         if let first = assistants.first {
@@ -34,6 +37,24 @@ final class AssistantHubViewModel: ObservableObject {
             if first.mode == .web && !first.needsSetup {
                 webViewPool.activateHubAssistant(first)
             }
+        }
+    }
+
+    private func migrateNewPresetsIfNeeded() {
+        guard !UserDefaults.standard.bool(forKey: Self.v12PresetMigrationKey) else { return }
+        var changed = false
+        for preset in [AIAssistant.geminiAgentPreset, AIAssistant.heyMomoPreset] {
+            let exists = assistants.contains {
+                $0.id == preset.id || $0.name.caseInsensitiveCompare(preset.name) == .orderedSame
+            }
+            if !exists {
+                assistants.append(preset)
+                changed = true
+            }
+        }
+        UserDefaults.standard.set(true, forKey: Self.v12PresetMigrationKey)
+        if changed {
+            persist()
         }
     }
 
@@ -62,12 +83,25 @@ final class AssistantHubViewModel: ObservableObject {
         if old.userAgentMode != updated.userAgentMode {
             webViewPool.updateUserAgent(for: updated)
         }
+        if abs(old.pageZoom - updated.pageZoom) > 0.001 {
+            webViewPool.updatePageZoom(for: updated)
+        }
         if old.useIsolatedDataStore != updated.useIsolatedDataStore || old.urlString != updated.urlString {
             webViewPool.removeAllInstances(for: updated.id)
             if selectedAssistantID == updated.id && updated.mode == .web && !updated.needsSetup {
                 webViewPool.activateHubAssistant(updated)
             }
         }
+    }
+
+    func updatePageZoom(_ zoom: Double, for assistant: AIAssistant) {
+        var copy = assistant
+        copy.pageZoom = min(max(zoom, 0.6), 1.35)
+        updateAssistant(copy)
+    }
+
+    func openURL(_ url: URL, for assistant: AIAssistant) {
+        webViewPool.loadURL(url, for: assistant, scope: .hub)
     }
 
     func deleteAssistant(id: UUID) {

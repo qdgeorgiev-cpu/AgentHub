@@ -103,14 +103,42 @@ struct AssistantEditorSheet: View {
 
                         Toggle("独立数据隔离（防账号串号）", isOn: $draft.useIsolatedDataStore)
                             .disabled(!WebViewConfigFactory.supportsPerAssistantIsolation)
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("默认网页缩放")
+                                Spacer()
+                                Text("\(Int(round(draft.pageZoom * 100)))%")
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
+                            Slider(value: $draft.pageZoom, in: 0.65...1.25, step: 0.05)
+                        }
                     } header: {
-                        Text("登录保活与兼容设置")
+                        Text("登录保活与视图设置")
                     } footer: {
                         if WebViewConfigFactory.supportsPerAssistantIsolation {
-                            Text("开启独立数据隔离后，该助手将使用独立的 WKWebsiteDataStore 存储 Cookie 与 LocalStorage。")
+                            Text("开启独立数据隔离后，该助手将使用独立的 WKWebsiteDataStore 存储 Cookie 与 LocalStorage；调小缩放比例可完整查看桌面端设置与额度栏。")
                         } else {
                             Text("当前设备系统低于 iOS 17，自动降级为共享持久化数据存储。")
                         }
+                    }
+
+                    Section("设置与额度快捷书签（可选）") {
+                        TextField("App 设置页 URL（可选）", text: $draft.settingsURLString)
+                            .font(.system(.footnote, design: .monospaced))
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+
+                        TextField("App 额度 / Token 页 URL（可选）", text: $draft.quotaURLString)
+                            .font(.system(.footnote, design: .monospaced))
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+
+                        TextField("额度备注（如 5000万 Token / Pro 套餐）", text: $draft.quotaMemo)
+                            .font(.footnote)
                     }
 
                     Section {

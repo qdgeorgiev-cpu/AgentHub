@@ -45,6 +45,10 @@ struct AIAssistant: Identifiable, Codable, Hashable, Sendable {
     var customInputSelector: String
     var customSubmitSelector: String
     var isPlaceholder: Bool
+    var settingsURLString: String
+    var quotaURLString: String
+    var pageZoom: Double
+    var quotaMemo: String
 
     init(
         id: UUID = UUID(),
@@ -58,7 +62,11 @@ struct AIAssistant: Identifiable, Codable, Hashable, Sendable {
         useIsolatedDataStore: Bool = false,
         customInputSelector: String = "",
         customSubmitSelector: String = "",
-        isPlaceholder: Bool = false
+        isPlaceholder: Bool = false,
+        settingsURLString: String = "",
+        quotaURLString: String = "",
+        pageZoom: Double = 1.0,
+        quotaMemo: String = ""
     ) {
         self.id = id
         self.name = name
@@ -72,15 +80,49 @@ struct AIAssistant: Identifiable, Codable, Hashable, Sendable {
         self.customInputSelector = customInputSelector
         self.customSubmitSelector = customSubmitSelector
         self.isPlaceholder = isPlaceholder
+        self.settingsURLString = settingsURLString
+        self.quotaURLString = quotaURLString
+        self.pageZoom = pageZoom
+        self.quotaMemo = quotaMemo
+    }
+
+    /// 兼容旧版 assistants.json 反序列化（新增字段缺省时自动给默认值）
+    enum CodingKeys: String, CodingKey {
+        case id, name, mode, urlString, urlSchemeString, symbolName, accentHex
+        case userAgentMode, useIsolatedDataStore, customInputSelector, customSubmitSelector
+        case isPlaceholder, settingsURLString, quotaURLString, pageZoom, quotaMemo
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        mode = try c.decodeIfPresent(AssistantMode.self, forKey: .mode) ?? .web
+        urlString = try c.decodeIfPresent(String.self, forKey: .urlString) ?? ""
+        urlSchemeString = try c.decodeIfPresent(String.self, forKey: .urlSchemeString) ?? ""
+        symbolName = try c.decodeIfPresent(String.self, forKey: .symbolName) ?? "sparkles"
+        accentHex = try c.decodeIfPresent(String.self, forKey: .accentHex) ?? "#4F46E5"
+        userAgentMode = try c.decodeIfPresent(UserAgentMode.self, forKey: .userAgentMode) ?? .mobileSafari
+        useIsolatedDataStore = try c.decodeIfPresent(Bool.self, forKey: .useIsolatedDataStore) ?? false
+        customInputSelector = try c.decodeIfPresent(String.self, forKey: .customInputSelector) ?? ""
+        customSubmitSelector = try c.decodeIfPresent(String.self, forKey: .customSubmitSelector) ?? ""
+        isPlaceholder = try c.decodeIfPresent(Bool.self, forKey: .isPlaceholder) ?? false
+        settingsURLString = try c.decodeIfPresent(String.self, forKey: .settingsURLString) ?? ""
+        quotaURLString = try c.decodeIfPresent(String.self, forKey: .quotaURLString) ?? ""
+        pageZoom = try c.decodeIfPresent(Double.self, forKey: .pageZoom) ?? 1.0
+        quotaMemo = try c.decodeIfPresent(String.self, forKey: .quotaMemo) ?? ""
     }
 
     var resolvedWebURL: URL? {
-        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        if trimmed.contains("://") {
-            return URL(string: trimmed)
-        }
-        return URL(string: "https://\(trimmed)")
+        Self.normalizeWebURL(urlString)
+    }
+
+    var resolvedSettingsURL: URL? {
+        Self.normalizeWebURL(settingsURLString)
+    }
+
+    var resolvedQuotaURL: URL? {
+        Self.normalizeWebURL(quotaURLString)
     }
 
     var resolvedSchemeURL: URL? {
@@ -97,6 +139,47 @@ struct AIAssistant: Identifiable, Codable, Hashable, Sendable {
             return resolvedSchemeURL == nil
         }
     }
+
+    private static func normalizeWebURL(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.contains("://") {
+            return URL(string: trimmed)
+        }
+        return URL(string: "https://\(trimmed)")
+    }
+
+    static let geminiAgentPreset = AIAssistant(
+        id: UUID(uuidString: "11111111-1111-4111-8111-111111111105") ?? UUID(),
+        name: "Gemini Agent",
+        mode: .web,
+        urlString: "https://gemini.google.com",
+        urlSchemeString: "",
+        symbolName: "wand.and.stars",
+        accentHex: "#2563EB",
+        userAgentMode: .mobileSafari,
+        useIsolatedDataStore: false,
+        settingsURLString: "https://gemini.google.com/app",
+        quotaURLString: "https://one.google.com/plans",
+        pageZoom: 1.0,
+        quotaMemo: ""
+    )
+
+    static let heyMomoPreset = AIAssistant(
+        id: UUID(uuidString: "11111111-1111-4111-8111-111111111106") ?? UUID(),
+        name: "Hey Momo",
+        mode: .web,
+        urlString: "https://hey-momo.com",
+        urlSchemeString: "",
+        symbolName: "heart.circle.fill",
+        accentHex: "#E11D48",
+        userAgentMode: .mobileSafari,
+        useIsolatedDataStore: false,
+        settingsURLString: "https://hey-momo.com",
+        quotaURLString: "https://hey-momo.com",
+        pageZoom: 1.0,
+        quotaMemo: ""
+    )
 
     static let defaultPresets: [AIAssistant] = [
         AIAssistant(
@@ -143,7 +226,9 @@ struct AIAssistant: Identifiable, Codable, Hashable, Sendable {
             userAgentMode: .mobileSafari,
             useIsolatedDataStore: false,
             isPlaceholder: true
-        )
+        ),
+        geminiAgentPreset,
+        heyMomoPreset
     ]
 
     static let availableSymbols: [String] = [
@@ -151,18 +236,18 @@ struct AIAssistant: Identifiable, Codable, Hashable, Sendable {
         "waveform.circle.fill",
         "bolt.circle.fill",
         "bubble.left.and.text.bubble.right.fill",
+        "wand.and.stars",
+        "heart.circle.fill",
         "cpu.fill",
         "brain.head.profile",
         "globe",
-        "wand.and.stars",
         "terminal.fill",
         "magnifyingglass.circle.fill",
-        "doc.text.magnifyingglass",
         "star.circle.fill"
     ]
 
     static let availableColors: [String] = [
         "#4F46E5", "#9333EA", "#16A34A", "#EA580C",
-        "#0284C7", "#E11D48", "#0D9488", "#CA8A04"
+        "#2563EB", "#E11D48", "#0D9488", "#CA8A04"
     ]
 }

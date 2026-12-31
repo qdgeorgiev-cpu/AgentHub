@@ -260,6 +260,9 @@ struct WeChatSidebarView: View {
         let isLoaded = webViewPool.loadedHubAssistantIDs.contains(assistant.id)
         let pageState = webViewPool.state(for: assistant.id, scope: .hub)
         let subtitle: String = {
+            if !assistant.quotaMemo.isEmpty {
+                return assistant.quotaMemo
+            }
             if assistant.mode == .urlScheme {
                 return assistant.needsSetup ? "点击配置 App Scheme" : assistant.urlSchemeString
             }

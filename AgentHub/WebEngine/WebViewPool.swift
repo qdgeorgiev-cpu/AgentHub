@@ -27,6 +27,20 @@ struct OAuthPopupItem: Identifiable {
     let webView: WKWebView
 }
 
+struct DiscoveredWebAction: Identifiable, Codable, Hashable, Sendable {
+    var id: String { "\(category)|\(label)|\(href)" }
+    let label: String
+    let href: String
+    let category: String
+}
+
+struct PageInspectionSnapshot: Codable, Sendable {
+    let pageTitle: String
+    let currentURL: String
+    let quotaHighlights: [String]
+    let discoveredActions: [DiscoveredWebAction]
+}
+
 @MainActor
 final class WebViewPool: NSObject, ObservableObject {
     @Published private(set) var pageStates: [WebViewSlotKey: WebPageState] = [:]
@@ -66,6 +80,7 @@ final class WebViewPool: NSObject, ObservableObject {
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.customUserAgent = UserAgentPresets.string(for: assistant.userAgentMode)
+        webView.pageZoom = CGFloat(min(max(assistant.pageZoom, 0.6), 1.35))
         webView.allowsBackForwardNavigationGestures = true
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -125,6 +140,11 @@ final class WebViewPool: NSObject, ObservableObject {
         view.load(URLRequest(url: url))
     }
 
+    func loadURL(_ url: URL, for assistant: AIAssistant, scope: WebViewScope = .hub) {
+        let view = webView(for: assistant, scope: scope)
+        view.load(URLRequest(url: url))
+    }
+
     func goBack(assistantID: UUID, scope: WebViewScope) {
         webViews[WebViewSlotKey(assistantID: assistantID, scope: scope)]?.goBack()
     }
@@ -143,6 +163,135 @@ final class WebViewPool: NSObject, ObservableObject {
             configuredSignature[key] = "\(assistant.useIsolatedDataStore)-\(assistant.userAgentMode.rawValue)"
             webView.reload()
         }
+    }
+
+    func updatePageZoom(for assistant: AIAssistant) {
+        let clamped = CGFloat(min(max(assistant.pageZoom, 0.6), 1.35))
+        for scope in [WebViewScope.hub, .compare] {
+            let key = WebViewSlotKey(assistantID: assistant.id, scope: scope)
+            webViews[key]?.pageZoom = clamped
+        }
+    }
+
+    /// 扫描当前已打开网页中的可见额度/套餐片段以及设置/账户/账单入口
+    func inspectPageSettingsAndQuota(for assistant: AIAssistant) async -> PageInspectionSnapshot {
+        let view = webView(for: assistant, scope: .hub)
+        let script = """
+        (function() {
+          var quotaRe = /(token|tokens|credit|credits|quota|usage|limit|balance|remaining|plan|billing|subscription|pro|plus|ultra|free|额度|剩余|积分|用量|套餐|订阅|会员|次\\/天|次\\/小时|万|余额)/i;
+          var navRe = /(setting|settings|preference|preferences|account|profile|billing|usage|quota|plan|upgrade|subscription|credit|token|model|workspace|extension|task|menu|设置|偏好|账号|账户|个人|额度|用量|账单|订阅|套餐|升级|积分|模型)/i;
+          var highlights = [];
+          var seenText = {};
+
+          function isShown(el) {
+            if (!el || el.nodeType !== 1) return false;
+            var st = window.getComputedStyle(el);
+            if (!st || st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') === 0) return false;
+            var r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+          }
+
+          var all = document.querySelectorAll('span,p,div,li,a,button,h1,h2,h3,h4,td,dd,label');
+          for (var i = 0; i < all.length && highlights.length < 10; i++) {
+            var el = all[i];
+            if (el.children.length > 3 || !isShown(el)) continue;
+            var txt = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+            if (txt.length < 3 || txt.length > 90) continue;
+            if (!quotaRe.test(txt)) continue;
+            if (!/\\d|%|pro|plus|ultra|free|beta|套餐|会员|额度|token|credit|limit|plan/i.test(txt)) continue;
+            var key = txt.toLowerCase();
+            if (!seenText[key]) {
+              seenText[key] = true;
+              highlights.push(txt);
+            }
+          }
+
+          var actions = [];
+          var seenAction = {};
+          var controls = document.querySelectorAll('a,button,[role="button"],[role="menuitem"],[role="tab"]');
+          for (var j = 0; j < controls.length && actions.length < 14; j++) {
+            var c = controls[j];
+            if (!isShown(c)) continue;
+            var label = (c.innerText || c.getAttribute('aria-label') || c.getAttribute('title') || '').replace(/\\s+/g, ' ').trim();
+            var href = c.tagName === 'A' ? (c.href || '') : '';
+            if (label.length === 0 && href.length === 0) continue;
+            if (label.length > 44) label = label.slice(0, 44);
+            var combined = (label + ' ' + href);
+            if (!navRe.test(combined)) continue;
+            var display = label || href;
+            var aKey = display.toLowerCase() + '|' + href;
+            if (!seenAction[aKey]) {
+              seenAction[aKey] = true;
+              var isQuota = /(billing|usage|quota|plan|upgrade|subscription|credit|token|额度|用量|账单|订阅|套餐|升级|积分)/i.test(combined);
+              actions.push({
+                label: display,
+                href: href,
+                category: isQuota ? 'quota' : 'settings'
+              });
+            }
+          }
+
+          return JSON.stringify({
+            pageTitle: document.title || '',
+            currentURL: window.location.href || '',
+            quotaHighlights: highlights,
+            discoveredActions: actions
+          });
+        })();
+        """
+
+        do {
+            if let jsonString = try await view.evaluateJavaScript(script) as? String,
+               let data = jsonString.data(using: .utf8),
+               let decoded = try? JSONDecoder().decode(PageInspectionSnapshot.self, from: data) {
+                return decoded
+            }
+        } catch {
+            // Fall back to basic state info
+        }
+        let st = state(for: assistant.id, scope: .hub)
+        return PageInspectionSnapshot(
+            pageTitle: st.pageTitle,
+            currentURL: st.currentURL?.absoluteString ?? assistant.urlString,
+            quotaHighlights: [],
+            discoveredActions: []
+        )
+    }
+
+    /// 触发网页内已探测到的设置/额度链接或按钮
+    func triggerDiscoveredAction(_ action: DiscoveredWebAction, for assistant: AIAssistant) async -> Bool {
+        if let url = URL(string: action.href), !action.href.isEmpty,
+           let scheme = url.scheme?.lowercased(), (scheme == "http" || scheme == "https") {
+            loadURL(url, for: assistant, scope: .hub)
+            return true
+        }
+
+        let view = webView(for: assistant, scope: .hub)
+        guard let labelData = try? JSONSerialization.data(withJSONObject: [action.label]),
+              let labelJSON = String(data: labelData, encoding: .utf8) else {
+            return false
+        }
+
+        let script = """
+        (function(targetArr) {
+          var target = (targetArr[0] || '').toLowerCase();
+          var controls = document.querySelectorAll('a,button,[role="button"],[role="menuitem"],[role="tab"]');
+          for (var i = 0; i < controls.length; i++) {
+            var c = controls[i];
+            var txt = (c.innerText || c.getAttribute('aria-label') || c.getAttribute('title') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+            if (txt && (txt === target || txt.indexOf(target) !== -1)) {
+              c.click();
+              return true;
+            }
+          }
+          return false;
+        })(\(labelJSON));
+        """
+
+        if let clicked = try? await view.evaluateJavaScript(script) as? Bool {
+            return clicked
+        }
+        return false
     }
 
     /// 释放非当前活跃的后台 WebView 实例，优化内存占用

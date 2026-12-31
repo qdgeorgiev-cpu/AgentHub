@@ -9,6 +9,7 @@ struct AssistantsHubView: View {
     var onSelectNewAssistant: ((AIAssistant) -> Void)? = nil
 
     @State private var editingAssistant: AIAssistant?
+    @State private var inspectingAssistant: AIAssistant?
     @State private var isAddingAssistant: Bool = false
 
     var body: some View {
@@ -29,6 +30,17 @@ struct AssistantsHubView: View {
                 }
             }
             .animation(.easeInOut(duration: 0.2), value: hubVM.toastMessage)
+        }
+        .sheet(item: $inspectingAssistant) { item in
+            AppInspectorSheet(
+                assistant: item,
+                hubVM: hubVM,
+                webViewPool: webViewPool,
+                isImmersiveMode: $isImmersiveMode,
+                onOpenFullEditor: {
+                    editingAssistant = item
+                }
+            )
         }
         .sheet(item: $editingAssistant) { item in
             AssistantEditorSheet(
@@ -83,7 +95,7 @@ struct AssistantsHubView: View {
                     }
                 }
 
-                // AI 名称 + 状态（微信聊天窗顶栏）
+                // AI 名称 + 状态/额度备注（微信聊天窗顶栏）
                 HStack(spacing: 7) {
                     Circle()
                         .fill(Color(hex: assistant.accentHex))
@@ -95,9 +107,11 @@ struct AssistantsHubView: View {
                             .lineLimit(1)
 
                         Text(
-                            assistant.mode == .web
-                            ? (state.currentURL?.host ?? assistant.resolvedWebURL?.host ?? "待配置网页入口")
-                            : (assistant.urlSchemeString.isEmpty ? "待配置 URL Scheme" : assistant.urlSchemeString)
+                            !assistant.quotaMemo.isEmpty
+                            ? assistant.quotaMemo
+                            : (assistant.mode == .web
+                               ? (state.currentURL?.host ?? assistant.resolvedWebURL?.host ?? "待配置网页入口")
+                               : (assistant.urlSchemeString.isEmpty ? "待配置 URL Scheme" : assistant.urlSchemeString))
                         )
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -107,20 +121,29 @@ struct AssistantsHubView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
                 if isWebReady {
-                    HStack(spacing: 12) {
+                    Button {
+                        inspectingAssistant = assistant
+                        HapticFeedback.light()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "speedometer")
+                            Text("额度/设置")
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+                        .foregroundStyle(Color.accentColor)
+                    }
+                    .buttonStyle(.plain)
+
+                    HStack(spacing: 10) {
                         Button {
                             webViewPool.goBack(assistantID: assistant.id, scope: .hub)
                         } label: {
                             Image(systemName: "chevron.left")
                         }
                         .disabled(!state.canGoBack)
-
-                        Button {
-                            webViewPool.goForward(assistantID: assistant.id, scope: .hub)
-                        } label: {
-                            Image(systemName: "chevron.right")
-                        }
-                        .disabled(!state.canGoForward)
 
                         Button {
                             webViewPool.reload(assistant: assistant, scope: .hub)

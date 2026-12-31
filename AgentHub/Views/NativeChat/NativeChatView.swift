@@ -13,6 +13,7 @@ struct NativeChatView: View {
     @State private var showSessionDrawer: Bool = false
     @State private var showSessionParams: Bool = false
     @State private var editingProfile: APIProfile?
+    @State private var inspectingProfile: APIProfile?
     @State private var isAddingProfile: Bool = false
 
     var body: some View {
@@ -38,6 +39,15 @@ struct NativeChatView: View {
         }
         .sheet(isPresented: $showSessionDrawer) {
             SessionDrawerView(chatVM: chatVM)
+        }
+        .sheet(item: $inspectingProfile) { profile in
+            APIUsageInspectorSheet(
+                profile: profile,
+                chatVM: chatVM,
+                onEditProfile: {
+                    editingProfile = profile
+                }
+            )
         }
         .sheet(item: $editingProfile) { profile in
             APIProfileEditorSheet(chatVM: chatVM, profile: profile, isNew: false)
@@ -154,6 +164,18 @@ struct NativeChatView: View {
             }
 
             Spacer()
+
+            if let current = chatVM.selectedProfile {
+                Button {
+                    inspectingProfile = current
+                    HapticFeedback.light()
+                } label: {
+                    Image(systemName: "speedometer")
+                        .font(.subheadline)
+                        .foregroundStyle(Color.accentColor)
+                }
+                .accessibilityLabel("设置与额度")
+            }
 
             Button {
                 showSessionParams = true
