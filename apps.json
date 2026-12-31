@@ -18,6 +18,15 @@
       "category": "productivity",
       "versions": [
         {
+          "version": "1.3.0",
+          "buildVersion": "4",
+          "date": "2026-12-31T23:44:07Z",
+          "localizedDescription": "fix: resolve Color vs HierarchicalShapeStyle ternary in AssistantsHubView",
+          "downloadURL": "https://github.com/qdgeorgiev-cpu/AgentHub/releases/download/v1.3.0-b4/AgentHub-unsigned.ipa",
+          "size": 2327928,
+          "minOSVersion": "16.0"
+        },
+        {
           "version": "1.2.0",
           "buildVersion": "3",
           "date": "2026-12-31T23:38:52Z",
