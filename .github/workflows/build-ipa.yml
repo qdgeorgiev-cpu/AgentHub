@@ -1,0 +1,104 @@
+name: Build Unsigned IPA
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+jobs:
+  build-unsigned-ipa:
+    name: Build AgentHub-unsigned.ipa
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode environment
+        id: xcode_info
+        run: |
+          XCODE_VER=$(xcodebuild -version | tr '\n' ' ')
+          echo "xcode_version=${XCODE_VER}" >> "$GITHUB_OUTPUT"
+          echo "Using: ${XCODE_VER}"
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate Xcode project
+        run: |
+          xcodegen generate
+          ls -la AgentHub.xcodeproj
+
+      - name: Build Release iphoneos app (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project AgentHub.xcodeproj \
+            -scheme AgentHub \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            DEVELOPMENT_TEAM=""
+
+      - name: Package AgentHub-unsigned.ipa
+        id: package
+        run: |
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/AgentHub.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "Error: AgentHub.app not found at $APP_PATH"
+            exit 1
+          fi
+
+          rm -rf build/ipa AgentHub-unsigned.ipa
+          mkdir -p build/ipa/Payload
+          cp -R "$APP_PATH" build/ipa/Payload/AgentHub.app
+          rm -rf build/ipa/Payload/AgentHub.app/_CodeSignature
+
+          (cd build/ipa && zip -r -y ../../AgentHub-unsigned.ipa Payload)
+
+          APP_SIZE=$(du -sh build/ipa/Payload/AgentHub.app | awk '{print $1}')
+          IPA_SIZE=$(du -sh AgentHub-unsigned.ipa | awk '{print $1}')
+          IPA_BYTES=$(stat -f%z AgentHub-unsigned.ipa)
+          SHA256=$(shasum -a 256 AgentHub-unsigned.ipa | awk '{print $1}')
+
+          echo "app_size=${APP_SIZE}" >> "$GITHUB_OUTPUT"
+          echo "ipa_size=${IPA_SIZE}" >> "$GITHUB_OUTPUT"
+          echo "ipa_bytes=${IPA_BYTES}" >> "$GITHUB_OUTPUT"
+          echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
+
+          echo "Packaged AgentHub-unsigned.ipa (${IPA_SIZE}, ${IPA_BYTES} bytes)"
+
+      - name: Upload AgentHub-unsigned.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AgentHub-unsigned-ipa
+          path: AgentHub-unsigned.ipa
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Write Build Summary
+        run: |
+          {
+            echo "## AgentHub Unsigned IPA Build Summary"
+            echo ""
+            echo "| 项目 | 详情 |"
+            echo "| :--- | :--- |"
+            echo "| 产物文件名 | \`AgentHub-unsigned.ipa\` |"
+            echo "| IPA 包体大小 | **${{ steps.package.outputs.ipa_size }}** (${{ steps.package.outputs.ipa_bytes }} bytes) |"
+            echo "| App 目录大小 | ${{ steps.package.outputs.app_size }} |"
+            echo "| SHA-256 | \`${{ steps.package.outputs.sha256 }}\` |"
+            echo "| Xcode 版本 | ${{ steps.xcode_info.outputs.xcode_version }} |"
+            echo "| Commit SHA | \`${GITHUB_SHA}\` |"
+            echo "| 触发方式 | \`${GITHUB_EVENT_NAME}\` |"
+            echo "| Entitlements | 零付费权限（兼容免费 7 天签 / TrollStore / AltStore / SideStore / Sideloadly / 轻松签） |"
+          } >> "$GITHUB_STEP_SUMMARY"
