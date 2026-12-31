@@ -7,6 +7,8 @@ struct SettingsView: View {
     @ObservedObject var compareVM: CompareViewModel
     @ObservedObject var settingsVM: SettingsViewModel
     @ObservedObject var lockManager: AppLockManager
+    var showSidebarButton: Bool = false
+    var onToggleSidebar: (() -> Void)? = nil
 
     @State private var editingProfile: APIProfile?
     @State private var isAddingProfile: Bool = false
@@ -148,12 +150,23 @@ struct SettingsView: View {
 
                 // 5. 关于信息
                 Section("关于 AgentHub") {
-                    LabeledContent("版本", value: "1.0.0")
+                    LabeledContent("版本", value: "1.1.0")
                     LabeledContent("独立 DataStore 隔离", value: WebViewConfigFactory.supportsPerAssistantIsolation ? "支持 (iOS 17+)" : "兼容模式 (iOS 16)")
                     LabeledContent("自签兼容模式", value: "零付费 Entitlements")
                 }
             }
             .navigationTitle("设置")
+            .toolbar {
+                if showSidebarButton, let onToggleSidebar {
+                    ToolbarItem(placement: .navigationBarLeading) {
+                        Button {
+                            onToggleSidebar()
+                        } label: {
+                            Image(systemName: "sidebar.left")
+                        }
+                    }
+                }
+            }
             .sheet(item: $editingProfile) { profile in
                 APIProfileEditorSheet(chatVM: chatVM, profile: profile, isNew: false)
             }

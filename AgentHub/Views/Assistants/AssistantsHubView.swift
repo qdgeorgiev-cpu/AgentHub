@@ -4,17 +4,18 @@ struct AssistantsHubView: View {
     @ObservedObject var hubVM: AssistantHubViewModel
     @ObservedObject var webViewPool: WebViewPool
     @Binding var isImmersiveMode: Bool
+    var showSidebarButton: Bool = false
+    var onToggleSidebar: (() -> Void)? = nil
+    var onSelectNewAssistant: ((AIAssistant) -> Void)? = nil
 
     @State private var editingAssistant: AIAssistant?
     @State private var isAddingAssistant: Bool = false
-    @State private var isShowingManageSheet: Bool = false
 
     var body: some View {
         VStack(spacing: 0) {
             if !isImmersiveMode {
-                assistantSwitcherBar
-                if let current = hubVM.selectedAssistant, current.mode == .web, !current.needsSetup {
-                    webToolbar(for: current)
+                if let current = hubVM.selectedAssistant {
+                    chatHeaderBar(for: current)
                 }
             }
 
@@ -52,13 +53,11 @@ struct AssistantsHubView: View {
                 isNew: true,
                 onSave: { created in
                     hubVM.addAssistant(created)
+                    onSelectNewAssistant?(created)
                 },
                 onDelete: nil,
                 onClearCache: nil
             )
-        }
-        .sheet(isPresented: $isShowingManageSheet) {
-            AssistantManageSheet(hubVM: hubVM)
         }
         .sheet(item: $webViewPool.activePopup) { popupItem in
             OAuthPopupSheet(item: popupItem) {
@@ -67,159 +66,108 @@ struct AssistantsHubView: View {
         }
     }
 
-    // MARK: - Top Switcher Bar
+    // MARK: - WeChat Style Right Chat Header Bar
 
-    private var assistantSwitcherBar: some View {
-        HStack(spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(hubVM.assistants) { assistant in
-                        let isSelected = hubVM.selectedAssistant?.id == assistant.id
-                        let isLoadedInRAM = webViewPool.loadedHubAssistantIDs.contains(assistant.id)
-
-                        Button {
-                            hubVM.selectAssistant(assistant)
-                            HapticFeedback.light()
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: assistant.symbolName)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(isSelected ? .white : Color(hex: assistant.accentHex))
-
-                                Text(assistant.name)
-                                    .font(.subheadline.weight(isSelected ? .semibold : .medium))
-                                    .lineLimit(1)
-
-                                if isLoadedInRAM && assistant.mode == .web {
-                                    Circle()
-                                        .fill(isSelected ? Color.white.opacity(0.9) : Color.green)
-                                        .frame(width: 6, height: 6)
-                                }
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .foregroundStyle(isSelected ? .white : .primary)
-                            .background(
-                                Capsule()
-                                    .fill(isSelected ? Color(hex: assistant.accentHex) : Color(.secondarySystemBackground))
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            Button {
-                                editingAssistant = assistant
-                            } label: {
-                                Label("编辑助手", systemImage: "pencil")
-                            }
-                            if assistant.mode == .web {
-                                Button {
-                                    hubVM.toggleUserAgent(for: assistant)
-                                } label: {
-                                    Label(
-                                        assistant.userAgentMode == .mobileSafari ? "切换桌面版 UA" : "切换移动版 UA",
-                                        systemImage: "desktopcomputer"
-                                    )
-                                }
-                                Button(role: .destructive) {
-                                    Task { await hubVM.clearCache(for: assistant) }
-                                } label: {
-                                    Label("清除 Cookie 与缓存", systemImage: "trash")
-                                }
-                            }
-                        }
-                    }
-                }
-                .padding(.leading, 12)
-                .padding(.vertical, 8)
-            }
-
-            HStack(spacing: 6) {
-                Button {
-                    isAddingAssistant = true
-                } label: {
-                    Image(systemName: "plus.circle.fill")
-                        .font(.title3)
-                        .foregroundStyle(Color.accentColor)
-                }
-
-                Button {
-                    isShowingManageSheet = true
-                } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(7)
-                        .background(Circle().fill(Color(.secondarySystemBackground)))
-                }
-            }
-            .padding(.trailing, 12)
-        }
-        .background(Color(.systemBackground))
-        .overlay(alignment: .bottom) {
-            Divider()
-        }
-    }
-
-    // MARK: - Web Controls Toolbar
-
-    private func webToolbar(for assistant: AIAssistant) -> some View {
+    private func chatHeaderBar(for assistant: AIAssistant) -> some View {
         let state = webViewPool.state(for: assistant.id, scope: .hub)
+        let isWebReady = assistant.mode == .web && !assistant.needsSetup
 
         return VStack(spacing: 0) {
-            HStack(spacing: 14) {
-                Button {
-                    webViewPool.goBack(assistantID: assistant.id, scope: .hub)
-                } label: {
-                    Image(systemName: "chevron.left")
-                }
-                .disabled(!state.canGoBack)
-
-                Button {
-                    webViewPool.goForward(assistantID: assistant.id, scope: .hub)
-                } label: {
-                    Image(systemName: "chevron.right")
-                }
-                .disabled(!state.canGoForward)
-
-                Button {
-                    webViewPool.reload(assistant: assistant, scope: .hub)
-                } label: {
-                    Image(systemName: state.isLoading ? "xmark" : "arrow.clockwise")
+            HStack(spacing: 10) {
+                if showSidebarButton, let onToggleSidebar {
+                    Button {
+                        onToggleSidebar()
+                    } label: {
+                        Image(systemName: "sidebar.left")
+                            .font(.subheadline.weight(.semibold))
+                    }
                 }
 
-                Text(state.currentURL?.host ?? assistant.resolvedWebURL?.host ?? assistant.name)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                // AI 名称 + 状态（微信聊天窗顶栏）
+                HStack(spacing: 7) {
+                    Circle()
+                        .fill(Color(hex: assistant.accentHex))
+                        .frame(width: 9, height: 9)
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(assistant.name)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+
+                        Text(
+                            assistant.mode == .web
+                            ? (state.currentURL?.host ?? assistant.resolvedWebURL?.host ?? "待配置网页入口")
+                            : (assistant.urlSchemeString.isEmpty ? "待配置 URL Scheme" : assistant.urlSchemeString)
+                        )
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if isWebReady {
+                    HStack(spacing: 12) {
+                        Button {
+                            webViewPool.goBack(assistantID: assistant.id, scope: .hub)
+                        } label: {
+                            Image(systemName: "chevron.left")
+                        }
+                        .disabled(!state.canGoBack)
+
+                        Button {
+                            webViewPool.goForward(assistantID: assistant.id, scope: .hub)
+                        } label: {
+                            Image(systemName: "chevron.right")
+                        }
+                        .disabled(!state.canGoForward)
+
+                        Button {
+                            webViewPool.reload(assistant: assistant, scope: .hub)
+                        } label: {
+                            Image(systemName: state.isLoading ? "xmark" : "arrow.clockwise")
+                        }
+                    }
+                    .font(.subheadline)
+                }
 
                 Menu {
-                    Button {
-                        webViewPool.loadHome(assistant: assistant, scope: .hub)
-                    } label: {
-                        Label("回到入口首页", systemImage: "house")
-                    }
+                    if isWebReady {
+                        Button {
+                            webViewPool.loadHome(assistant: assistant, scope: .hub)
+                        } label: {
+                            Label("回到入口首页", systemImage: "house")
+                        }
 
-                    Button {
-                        hubVM.toggleUserAgent(for: assistant)
-                    } label: {
-                        Label(
-                            assistant.userAgentMode == .mobileSafari ? "切换桌面版 UA" : "切换移动版 UA",
-                            systemImage: assistant.userAgentMode == .mobileSafari ? "desktopcomputer" : "iphone"
-                        )
-                    }
+                        Button {
+                            let clone = hubVM.duplicateAssistant(assistant)
+                            onSelectNewAssistant?(clone)
+                        } label: {
+                            Label("复制多开一个新窗口", systemImage: "plus.square.on.square")
+                        }
 
-                    Button {
-                        hubVM.openInExternalSafari(for: assistant)
-                    } label: {
-                        Label("在 Safari 中打开", systemImage: "safari")
-                    }
+                        Button {
+                            hubVM.toggleUserAgent(for: assistant)
+                        } label: {
+                            Label(
+                                assistant.userAgentMode == .mobileSafari ? "切换桌面版 UA" : "切换移动版 UA",
+                                systemImage: assistant.userAgentMode == .mobileSafari ? "desktopcomputer" : "iphone"
+                            )
+                        }
 
-                    Divider()
+                        Button {
+                            hubVM.openInExternalSafari(for: assistant)
+                        } label: {
+                            Label("在 Safari 中打开", systemImage: "safari")
+                        }
 
-                    Button {
-                        hubVM.releaseBackgroundTabs()
-                    } label: {
-                        Label("释放后台标签内存（当前常驻 \(webViewPool.loadedHubAssistantIDs.count) 个）", systemImage: "memorychip")
+                        Divider()
+
+                        Button {
+                            hubVM.releaseBackgroundTabs()
+                        } label: {
+                            Label("释放后台多开内存（在线 \(webViewPool.loadedHubAssistantIDs.count) 个）", systemImage: "memorychip")
+                        }
                     }
 
                     Button {
@@ -228,10 +176,12 @@ struct AssistantsHubView: View {
                         Label("编辑当前助手设置", systemImage: "gearshape")
                     }
 
-                    Button(role: .destructive) {
-                        Task { await hubVM.clearCache(for: assistant) }
-                    } label: {
-                        Label("清除当前助手 Cookie/缓存", systemImage: "trash")
+                    if assistant.mode == .web {
+                        Button(role: .destructive) {
+                            Task { await hubVM.clearCache(for: assistant) }
+                        } label: {
+                            Label("清除当前助手 Cookie/缓存", systemImage: "trash")
+                        }
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle")
@@ -246,14 +196,13 @@ struct AssistantsHubView: View {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
                         .font(.caption.weight(.semibold))
                 }
-                .accessibilityLabel("沉浸全屏")
+                .accessibilityLabel("全屏聊天")
             }
-            .font(.subheadline)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 7)
-            .background(Color(.secondarySystemBackground).opacity(0.65))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color(.systemBackground))
 
-            if state.isLoading && state.estimatedProgress > 0 && state.estimatedProgress < 1 {
+            if isWebReady && state.isLoading && state.estimatedProgress > 0 && state.estimatedProgress < 1 {
                 ProgressView(value: state.estimatedProgress)
                     .progressViewStyle(.linear)
                     .tint(Color(hex: assistant.accentHex))
@@ -264,11 +213,10 @@ struct AssistantsHubView: View {
         }
     }
 
-    // MARK: - Keep-Alive WebView ZStack
+    // MARK: - Keep-Alive WebView ZStack (Multi-Open Simultaneously)
 
     private var contentArea: some View {
         ZStack {
-            // 常驻内存的所有已加载 WebView 实例，通过 opacity/zIndex 实现无刷新秒切
             ForEach(hubVM.assistants) { assistant in
                 if assistant.mode == .web,
                    !assistant.needsSetup,
@@ -296,7 +244,7 @@ struct AssistantsHubView: View {
                     Image(systemName: "sparkles.rectangle.stack")
                         .font(.largeTitle)
                         .foregroundStyle(.secondary)
-                    Text("尚未添加任何 AI 助手")
+                    Text("请在左侧选择或添加一个 AI 助手")
                         .font(.headline)
                     Button("添加助手") {
                         isAddingAssistant = true

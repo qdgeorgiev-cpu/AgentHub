@@ -61,6 +61,37 @@ final class NativeChatViewModel: ObservableObject {
         saveCurrentSession()
     }
 
+    /// 微信桌面端式切换：点左侧某个原生 API AI 时，自动恢复该 AI 最近一次会话（若无则新建独立会话）
+    func openProfileChat(id: UUID) {
+        guard selectedProfileID != id || currentSession.profileID != id else { return }
+        stopStreaming()
+        selectedProfileID = id
+
+        if let existing = sessionSummaries.first(where: { $0.profileID == id }),
+           let loaded = JSONFileStore.shared.loadSession(id: existing.id) {
+            currentSession = loaded
+            pendingAttachments = []
+        } else {
+            let profileName = profiles.first(where: { $0.id == id })?.name ?? "新对话"
+            let session = ChatSession(title: "\(profileName) 对话", profileID: id)
+            currentSession = session
+            pendingAttachments = []
+            saveCurrentSession()
+        }
+    }
+
+    func latestPreview(for profileID: UUID) -> String? {
+        if currentSession.profileID == profileID,
+           let last = currentSession.messages.last(where: { !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+            return String(last.content.prefix(40))
+        }
+        if let summary = sessionSummaries.first(where: { $0.profileID == profileID }),
+           summary.messageCount > 0 {
+            return summary.previewText
+        }
+        return nil
+    }
+
     func saveProfile(_ profile: APIProfile, apiKey: String) {
         if let index = profiles.firstIndex(where: { $0.id == profile.id }) {
             profiles[index] = profile

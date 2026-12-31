@@ -104,6 +104,35 @@ final class AssistantHubViewModel: ObservableObject {
         }
     }
 
+    func releaseSingleTab(id: UUID) {
+        webViewPool.removeAllInstances(for: id)
+        HapticFeedback.light()
+        if let name = assistants.first(where: { $0.id == id })?.name {
+            showToast("已关闭「\(name)」的后台多开进程")
+        }
+    }
+
+    @discardableResult
+    func duplicateAssistant(_ assistant: AIAssistant) -> AIAssistant {
+        let existingCount = assistants.filter { $0.name.hasPrefix(assistant.name) }.count
+        var clone = assistant
+        clone.id = UUID()
+        clone.name = "\(assistant.name) \(existingCount + 1)"
+        if WebViewConfigFactory.supportsPerAssistantIsolation {
+            clone.useIsolatedDataStore = true
+        }
+        if let idx = assistants.firstIndex(where: { $0.id == assistant.id }) {
+            assistants.insert(clone, at: idx + 1)
+        } else {
+            assistants.append(clone)
+        }
+        persist()
+        selectAssistant(clone)
+        HapticFeedback.success()
+        showToast("已多开「\(clone.name)」")
+        return clone
+    }
+
     func clearCache(for assistant: AIAssistant) async {
         await WebViewConfigFactory.clearWebsiteData(for: assistant)
         webViewPool.removeAllInstances(for: assistant.id)

@@ -5,6 +5,8 @@ import UIKit
 struct NativeChatView: View {
     @ObservedObject var chatVM: NativeChatViewModel
     @Binding var isImmersiveMode: Bool
+    var showSidebarButton: Bool = false
+    var onToggleSidebar: (() -> Void)? = nil
 
     @State private var draftInput: String = ""
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
@@ -80,12 +82,22 @@ struct NativeChatView: View {
 
     private var topBar: some View {
         HStack(spacing: 10) {
+            if showSidebarButton, let onToggleSidebar {
+                Button {
+                    onToggleSidebar()
+                } label: {
+                    Image(systemName: "sidebar.left")
+                        .font(.body.weight(.semibold))
+                }
+            }
+
             Button {
                 showSessionDrawer = true
             } label: {
-                Image(systemName: "sidebar.left")
-                    .font(.body.weight(.semibold))
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.body.weight(.medium))
             }
+            .accessibilityLabel("历史会话")
 
             Menu {
                 ForEach(chatVM.profiles) { profile in

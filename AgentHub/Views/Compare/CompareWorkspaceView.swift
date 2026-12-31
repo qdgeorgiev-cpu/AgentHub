@@ -6,6 +6,8 @@ struct CompareWorkspaceView: View {
     @ObservedObject var compareVM: CompareViewModel
     @ObservedObject var webViewPool: WebViewPool
     @Binding var isImmersiveMode: Bool
+    var showSidebarButton: Bool = false
+    var onToggleSidebar: (() -> Void)? = nil
 
     @State private var verticalSplitRatio: CGFloat = 0.5
     @State private var horizontalSplitRatio: CGFloat = 0.5
@@ -71,6 +73,15 @@ struct CompareWorkspaceView: View {
 
     private var topControlBar: some View {
         HStack(spacing: 10) {
+            if showSidebarButton, let onToggleSidebar {
+                Button {
+                    onToggleSidebar()
+                } label: {
+                    Image(systemName: "sidebar.left")
+                        .font(.subheadline.weight(.semibold))
+                }
+            }
+
             Button {
                 showTargetPicker = true
             } label: {
