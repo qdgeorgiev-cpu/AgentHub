@@ -114,7 +114,7 @@ struct AssistantsHubView: View {
                         } else if assistant.mode == .web && !assistant.needsSetup {
                             Text(state.isLoading ? "正在连接..." : "在线")
                                 .font(.caption2)
-                                .foregroundStyle(state.isLoading ? .secondary : .green)
+                                .foregroundStyle(state.isLoading ? Color.secondary : Color.green)
                                 .lineLimit(1)
                         }
                     }
