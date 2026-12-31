@@ -95,7 +95,7 @@ struct AssistantsHubView: View {
                     }
                 }
 
-                // AI 名称 + 状态/额度备注（微信聊天窗顶栏）
+                // 极简微信风聊天顶栏（隐藏浏览器网址感，只显示 AI 名称与在线状态/额度备注）
                 HStack(spacing: 7) {
                     Circle()
                         .fill(Color(hex: assistant.accentHex))
@@ -106,16 +106,17 @@ struct AssistantsHubView: View {
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
 
-                        Text(
-                            !assistant.quotaMemo.isEmpty
-                            ? assistant.quotaMemo
-                            : (assistant.mode == .web
-                               ? (state.currentURL?.host ?? assistant.resolvedWebURL?.host ?? "待配置网页入口")
-                               : (assistant.urlSchemeString.isEmpty ? "待配置 URL Scheme" : assistant.urlSchemeString))
-                        )
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        if !assistant.quotaMemo.isEmpty {
+                            Text(assistant.quotaMemo)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        } else if assistant.mode == .web && !assistant.needsSetup {
+                            Text(state.isLoading ? "正在连接..." : "在线")
+                                .font(.caption2)
+                                .foregroundStyle(state.isLoading ? .secondary : .green)
+                                .lineLimit(1)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -136,31 +137,39 @@ struct AssistantsHubView: View {
                         .foregroundStyle(Color.accentColor)
                     }
                     .buttonStyle(.plain)
-
-                    HStack(spacing: 10) {
-                        Button {
-                            webViewPool.goBack(assistantID: assistant.id, scope: .hub)
-                        } label: {
-                            Image(systemName: "chevron.left")
-                        }
-                        .disabled(!state.canGoBack)
-
-                        Button {
-                            webViewPool.reload(assistant: assistant, scope: .hub)
-                        } label: {
-                            Image(systemName: state.isLoading ? "xmark" : "arrow.clockwise")
-                        }
-                    }
-                    .font(.subheadline)
                 }
 
                 Menu {
                     if isWebReady {
+                        if state.canGoBack {
+                            Button {
+                                webViewPool.goBack(assistantID: assistant.id, scope: .hub)
+                            } label: {
+                                Label("返回上一页", systemImage: "chevron.left")
+                            }
+                        }
+
+                        if state.canGoForward {
+                            Button {
+                                webViewPool.goForward(assistantID: assistant.id, scope: .hub)
+                            } label: {
+                                Label("前进下一页", systemImage: "chevron.right")
+                            }
+                        }
+
+                        Button {
+                            webViewPool.reload(assistant: assistant, scope: .hub)
+                        } label: {
+                            Label("刷新当前对话", systemImage: "arrow.clockwise")
+                        }
+
                         Button {
                             webViewPool.loadHome(assistant: assistant, scope: .hub)
                         } label: {
                             Label("回到入口首页", systemImage: "house")
                         }
+
+                        Divider()
 
                         Button {
                             let clone = hubVM.duplicateAssistant(assistant)
@@ -207,8 +216,9 @@ struct AssistantsHubView: View {
                         }
                     }
                 } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.body)
+                    Image(systemName: "ellipsis")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 28, height: 28)
                 }
 
                 Button {
@@ -246,11 +256,37 @@ struct AssistantsHubView: View {
                    webViewPool.loadedHubAssistantIDs.contains(assistant.id) {
                     let isSelected = hubVM.selectedAssistant?.id == assistant.id
                     let webView = webViewPool.webView(for: assistant, scope: .hub)
+                    let pageState = webViewPool.state(for: assistant.id, scope: .hub)
 
-                    PersistentWebView(webView: webView)
-                        .opacity(isSelected ? 1 : 0)
-                        .zIndex(isSelected ? 1 : 0)
-                        .allowsHitTesting(isSelected)
+                    ZStack {
+                        PersistentWebView(webView: webView)
+
+                        // 首次冷启动柔和过渡遮罩，避免白屏浏览器感
+                        if pageState.isLoading && pageState.estimatedProgress < 0.55 && pageState.pageTitle.isEmpty {
+                            VStack(spacing: 14) {
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .fill(Color(hex: assistant.accentHex).gradient)
+                                    .frame(width: 54, height: 54)
+                                    .overlay {
+                                        Image(systemName: assistant.symbolName)
+                                            .font(.title2.weight(.semibold))
+                                            .foregroundStyle(.white)
+                                    }
+                                Text("正在连接 \(assistant.name)...")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                ProgressView()
+                                    .controlSize(.small)
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(Color(.systemBackground))
+                            .transition(.opacity)
+                        }
+                    }
+                    .animation(.easeOut(duration: 0.25), value: pageState.isLoading)
+                    .opacity(isSelected ? 1 : 0)
+                    .zIndex(isSelected ? 1 : 0)
+                    .allowsHitTesting(isSelected)
                 }
             }
 

@@ -38,9 +38,15 @@ struct AgentHubApp: App {
                 )
             }
             .task {
+                NetworkWarmup.preconnect(assistants: hubVM.assistants, profiles: chatVM.profiles)
+                await webViewPool.preloadSpeedRules()
                 if lockManager.isAppLockEnabled && lockManager.isLocked {
                     await lockManager.authenticate()
                 }
+                await webViewPool.prewarmTopAssistants(
+                    hubVM.assistants,
+                    excluding: hubVM.selectedAssistantID
+                )
             }
         }
     }

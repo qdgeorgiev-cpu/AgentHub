@@ -216,11 +216,15 @@ struct NativeChatView: View {
                         emptyChatPlaceholder
                     } else {
                         let lastAssistantID = chatVM.currentSession.messages.last(where: { $0.role == .assistant })?.id
+                        let activeSymbol = chatVM.selectedProfile?.provider.symbolName ?? "sparkles"
+                        let activeHex = chatVM.selectedProfile?.accentHex ?? "#4F46E5"
                         ForEach(chatVM.currentSession.messages) { msg in
                             ChatMessageBubble(
                                 message: msg,
                                 isLatestAssistant: msg.id == lastAssistantID,
                                 isStreaming: chatVM.isStreaming && msg.id == lastAssistantID,
+                                assistantSymbol: activeSymbol,
+                                assistantAccentHex: activeHex,
                                 onRegenerate: {
                                     chatVM.regenerateLastResponse()
                                 }
@@ -232,9 +236,10 @@ struct NativeChatView: View {
                         .frame(height: 1)
                         .id("bottom-anchor")
                 }
-                .padding(.horizontal, 14)
+                .padding(.horizontal, 12)
                 .padding(.vertical, 12)
             }
+            .background(Color(.systemGroupedBackground))
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: chatVM.currentSession.messages.last?.content ?? "") { _ in
                 withAnimation(.easeOut(duration: 0.15)) {

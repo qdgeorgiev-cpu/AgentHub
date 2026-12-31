@@ -13,6 +13,7 @@ enum OpenAIClient {
                     var request = URLRequest(url: url)
                     request.httpMethod = "POST"
                     request.timeoutInterval = 120
+                    request.networkServiceType = .responsiveData
                     request.setValue("Bearer \(context.apiKey)", forHTTPHeaderField: "Authorization")
                     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
                     request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
@@ -66,7 +67,7 @@ enum OpenAIClient {
                     ]
                     request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-                    let (bytes, response) = try await URLSession.shared.bytes(for: request)
+                    let (bytes, response) = try await APINetworkSession.streaming.bytes(for: request)
                     guard let httpResponse = response as? HTTPURLResponse else {
                         throw LLMClientError.invalidResponse
                     }

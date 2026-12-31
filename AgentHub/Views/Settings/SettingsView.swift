@@ -19,6 +19,10 @@ struct SettingsView: View {
     @State private var newTemplateTitle: String = ""
     @State private var newTemplateContent: String = ""
 
+    @AppStorage("agenthub.ui.nativeAppShellEnabled") private var nativeAppShellEnabled: Bool = true
+    @AppStorage("agenthub.speed.trackerBlockerEnabled") private var trackerBlockerEnabled: Bool = true
+    @AppStorage("agenthub.speed.prewarmTopAIs") private var prewarmTopAIsEnabled: Bool = true
+
     var body: some View {
         NavigationStack {
             Form {
@@ -99,7 +103,27 @@ struct SettingsView: View {
                     }
                 }
 
-                // 3. 隐私与安全
+                // 3. 外观与连接提速
+                Section {
+                    Toggle("伪原生 App 去壳模式（隐藏网页下载横幅）", isOn: $nativeAppShellEnabled)
+                        .onChange(of: nativeAppShellEnabled) { newValue in
+                            settingsVM.statusMessage = newValue ? "已开启伪原生去壳模式（切换或刷新网页生效）。" : "已恢复原始网页样式。"
+                        }
+
+                    Toggle("WebKit 屏蔽第三方统计脚本（提速省流）", isOn: $trackerBlockerEnabled)
+                        .onChange(of: trackerBlockerEnabled) { newValue in
+                            Task { await hubVM.webViewPool.preloadSpeedRules() }
+                            settingsVM.statusMessage = newValue ? "已开启 WebKit 原生加速规则。" : "已关闭第三方脚本屏蔽。"
+                        }
+
+                    Toggle("启动后台预热常用 AI（点开 0 延迟秒切）", isOn: $prewarmTopAIsEnabled)
+                } header: {
+                    Text("伪原生外观与连接提速")
+                } footer: {
+                    Text("启动时自动并发预热 DNS/TLS 握手，并在后台轻量化预加载前 2 个常用 AI，提升首次打开和切换速度。")
+                }
+
+                // 4. 隐私与安全
                 Section {
                     Toggle(isOn: $lockManager.isAppLockEnabled) {
                         Label("启动与后台切换\(lockManager.biometricDisplayName)锁", systemImage: "faceid")
@@ -129,7 +153,7 @@ struct SettingsView: View {
                     Text("隐私与安全")
                 }
 
-                // 4. 配置导入导出
+                // 5. 配置导入导出
                 Section {
                     Button {
                         showExportSheet = true
@@ -148,9 +172,9 @@ struct SettingsView: View {
                     Text("支持迁移自定义 AI 助手列表、网页 CSS 选择器规则、提示词模板及 API 预设。")
                 }
 
-                // 5. 关于信息
+                // 6. 关于信息
                 Section("关于 AgentHub") {
-                    LabeledContent("版本", value: "1.2.0")
+                    LabeledContent("版本", value: "1.3.0")
                     LabeledContent("独立 DataStore 隔离", value: WebViewConfigFactory.supportsPerAssistantIsolation ? "支持 (iOS 17+)" : "兼容模式 (iOS 16)")
                     LabeledContent("自签兼容模式", value: "零付费 Entitlements")
                 }

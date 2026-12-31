@@ -51,15 +51,68 @@ final class WebViewPool: NSObject, ObservableObject {
     private var observations: [WebViewSlotKey: [NSKeyValueObservation]] = [:]
     private var configuredSignature: [WebViewSlotKey: String] = [:]
     private var popupCoordinator: OAuthPopupDelegate?
+    private var compiledContentRuleList: WKContentRuleList?
 
     let broadcastInjector = BroadcastInjector()
 
+    private static let prewarmEnabledKey = "agenthub.speed.prewarmTopAIs"
+
+    static var isBackgroundPrewarmEnabled: Bool {
+        get {
+            if UserDefaults.standard.object(forKey: prewarmEnabledKey) == nil {
+                return true
+            }
+            return UserDefaults.standard.bool(forKey: prewarmEnabledKey)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: prewarmEnabledKey)
+        }
+    }
+
+    func preloadSpeedRules() async {
+        let list = await ContentBlockerManager.shared.loadRuleListIfEnabled()
+        compiledContentRuleList = list
+        if let list {
+            for view in webViews.values {
+                view.configuration.userContentController.add(list)
+            }
+        }
+    }
+
+    /// 延迟在后台预热前 2 个常用网页 AI（优先 Gemini Agent / Hey Momo / Hark），切换时实现 0 延迟秒开
+    func prewarmTopAssistants(_ assistants: [AIAssistant], excluding activeID: UUID?) async {
+        guard Self.isBackgroundPrewarmEnabled else { return }
+        try? await Task.sleep(nanoseconds: 1_200_000_000)
+
+        let readyWebs = assistants.filter { $0.mode == .web && !$0.needsSetup && $0.id != activeID }
+        // 优先预热 Gemini Agent 与 Hey Momo，再补足其他常用助手，最多预热 2 个以控制内存
+        let prioritized = readyWebs.sorted { a, b in
+            let priorityNames = ["Hey Momo", "Gemini Agent", "Hark", "Muse"]
+            let idxA = priorityNames.firstIndex(of: a.name) ?? 99
+            let idxB = priorityNames.firstIndex(of: b.name) ?? 99
+            return idxA < idxB
+        }
+
+        for item in prioritized.prefix(2) {
+            if webViews[WebViewSlotKey(assistantID: item.id, scope: .hub)] == nil {
+                _ = webView(for: item, scope: .hub)
+                try? await Task.sleep(nanoseconds: 450_000_000)
+            }
+        }
+    }
+
+    private func makeFastRequest(url: URL) -> URLRequest {
+        var req = URLRequest(url: url, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 45)
+        req.networkServiceType = .responsiveData
+        return req
+    }
+
     func webView(for assistant: AIAssistant, scope: WebViewScope) -> WKWebView {
         let key = WebViewSlotKey(assistantID: assistant.id, scope: scope)
-        let signature = "\(assistant.useIsolatedDataStore)-\(assistant.userAgentMode.rawValue)"
+        let signature = "\(assistant.useIsolatedDataStore)-\(assistant.userAgentMode.rawValue)-\(NativeAppShellScript.isEnabled)"
 
         if let existing = webViews[key] {
-            // 若用户切换了 UA 或数据隔离设置，自动重建以生效
+            // 若用户切换了 UA、去壳模式或数据隔离设置，自动重建以生效
             if configuredSignature[key] == signature {
                 if scope == .hub, !loadedHubAssistantIDs.contains(assistant.id) {
                     Task { @MainActor [weak self] in
@@ -75,7 +128,8 @@ final class WebViewPool: NSObject, ObservableObject {
         let weakHandler = WeakScriptMessageHandler(delegate: broadcastInjector)
         let config = WebViewConfigFactory.makeConfiguration(
             for: assistant,
-            broadcastHandler: weakHandler
+            broadcastHandler: weakHandler,
+            contentRuleList: ContentBlockerManager.shared.isEnabled ? compiledContentRuleList : nil
         )
 
         let webView = WKWebView(frame: .zero, configuration: config)
@@ -102,7 +156,7 @@ final class WebViewPool: NSObject, ObservableObject {
         }
 
         if let url = initialURL {
-            webView.load(URLRequest(url: url))
+            webView.load(makeFastRequest(url: url))
         }
 
         return webView
@@ -125,7 +179,7 @@ final class WebViewPool: NSObject, ObservableObject {
         let key = WebViewSlotKey(assistantID: assistant.id, scope: scope)
         if let webView = webViews[key] {
             if webView.url == nil, let url = assistant.resolvedWebURL {
-                webView.load(URLRequest(url: url))
+                webView.load(makeFastRequest(url: url))
             } else {
                 webView.reload()
             }
@@ -137,12 +191,12 @@ final class WebViewPool: NSObject, ObservableObject {
     func loadHome(assistant: AIAssistant, scope: WebViewScope) {
         guard let url = assistant.resolvedWebURL else { return }
         let view = webView(for: assistant, scope: scope)
-        view.load(URLRequest(url: url))
+        view.load(makeFastRequest(url: url))
     }
 
     func loadURL(_ url: URL, for assistant: AIAssistant, scope: WebViewScope = .hub) {
         let view = webView(for: assistant, scope: scope)
-        view.load(URLRequest(url: url))
+        view.load(makeFastRequest(url: url))
     }
 
     func goBack(assistantID: UUID, scope: WebViewScope) {

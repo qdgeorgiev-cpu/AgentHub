@@ -2,6 +2,9 @@ import Foundation
 import WebKit
 
 enum WebViewConfigFactory {
+    @MainActor
+    private static let sharedProcessPool = WKProcessPool()
+
     static var supportsPerAssistantIsolation: Bool {
         if #available(iOS 17.0, *) {
             return true
@@ -22,12 +25,15 @@ enum WebViewConfigFactory {
     @MainActor
     static func makeConfiguration(
         for assistant: AIAssistant,
-        broadcastHandler: WKScriptMessageHandler
+        broadcastHandler: WKScriptMessageHandler,
+        contentRuleList: WKContentRuleList? = nil
     ) -> WKWebViewConfiguration {
         let config = WKWebViewConfiguration()
+        config.processPool = sharedProcessPool
         config.websiteDataStore = dataStore(for: assistant)
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
+        config.suppressesIncrementalRendering = false
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
 
         let pagePrefs = WKWebpagePreferences()
@@ -37,6 +43,12 @@ enum WebViewConfigFactory {
 
         let controller = WKUserContentController()
         controller.add(broadcastHandler, name: BroadcastInjector.messageHandlerName)
+        if NativeAppShellScript.isEnabled {
+            controller.addUserScript(NativeAppShellScript.makeUserScript())
+        }
+        if let contentRuleList {
+            controller.add(contentRuleList)
+        }
         config.userContentController = controller
 
         return config
