@@ -21,9 +21,12 @@
 - **TrollStore（巨魔，永久免签）**：
   1. 在手机上用 Safari 下载并解压 `AgentHub-unsigned.ipa`。
   2. 点击分享菜单 -> **在 TrollStore 中打开** -> 点击 **Install** 即可永久安装。
-- **SideStore / AltStore（手机端 7 天续签）**：
-  1. 打开 SideStore / AltStore -> 切换到 **My Apps** -> 点击左上角 `+`。
-  2. 选择下载好的 `AgentHub-unsigned.ipa`，等待自动重签并安装。
+- **SideStore / AltStore（手机端免电脑一键安装与在线更新，推荐）**：
+  1. 开启手机上的 SideStore 配套本地 VPN（StosVPN / WireGuard）。
+  2. 打开 SideStore → 切换到 **Sources** → 点击右上角 `+` → 粘贴订阅源地址：
+     `https://raw.githubusercontent.com/qdgeorgiev-cpu/AgentHub/main/apps.json`
+  3. 添加后直接在源内搜索 **AgentHub** 点 **GET / Install** 即可完成下载与自签；以后仓库每次推送新版，点 **Update** 即可手机端一键覆盖升级，不丢数据。
+  4. （也支持手动导入：打开 **My Apps → `+`** 选择下载好的 `AgentHub-unsigned.ipa`。）
 - **Sideloadly（Windows / macOS 电脑自签）**：
   1. 用数据线连接 iPhone 并信任电脑，打开 Sideloadly。
   2. 将 `AgentHub-unsigned.ipa` 拖入 IPA 图标框，填入 Apple ID 后点击 **Start**。

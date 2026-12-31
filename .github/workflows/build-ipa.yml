@@ -5,7 +5,12 @@ on:
     branches:
       - main
       - master
+    paths-ignore:
+      - "apps.json"
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-unsigned-ipa:
@@ -15,6 +20,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Show Xcode environment
         id: xcode_info
@@ -66,17 +73,25 @@ jobs:
 
           (cd build/ipa && zip -r -y ../../AgentHub-unsigned.ipa Payload)
 
+          INFO_PLIST="build/ipa/Payload/AgentHub.app/Info.plist"
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$INFO_PLIST")
+          BUILD_NUM=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$INFO_PLIST")
+          TAG="v${VERSION}-b${BUILD_NUM}"
+
           APP_SIZE=$(du -sh build/ipa/Payload/AgentHub.app | awk '{print $1}')
           IPA_SIZE=$(du -sh AgentHub-unsigned.ipa | awk '{print $1}')
           IPA_BYTES=$(stat -f%z AgentHub-unsigned.ipa)
           SHA256=$(shasum -a 256 AgentHub-unsigned.ipa | awk '{print $1}')
 
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "build_num=${BUILD_NUM}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "app_size=${APP_SIZE}" >> "$GITHUB_OUTPUT"
           echo "ipa_size=${IPA_SIZE}" >> "$GITHUB_OUTPUT"
           echo "ipa_bytes=${IPA_BYTES}" >> "$GITHUB_OUTPUT"
           echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
 
-          echo "Packaged AgentHub-unsigned.ipa (${IPA_SIZE}, ${IPA_BYTES} bytes)"
+          echo "Packaged AgentHub-unsigned.ipa v${VERSION} (${BUILD_NUM}) - ${IPA_SIZE} (${IPA_BYTES} bytes)"
 
       - name: Upload AgentHub-unsigned.ipa artifact
         uses: actions/upload-artifact@v4
@@ -86,6 +101,46 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+      - name: Publish GitHub Release for SideStore / AltStore
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.package.outputs.tag }}"
+          VERSION="${{ steps.package.outputs.version }}"
+          BUILD_NUM="${{ steps.package.outputs.build_num }}"
+          COMMIT_MSG=$(git log -1 --pretty=%s)
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" AgentHub-unsigned.ipa --clobber
+          else
+            gh release create "$TAG" AgentHub-unsigned.ipa \
+              --title "AgentHub v${VERSION} (Build ${BUILD_NUM})" \
+              --notes "${COMMIT_MSG}" \
+              --latest
+          fi
+
+      - name: Update SideStore / AltStore source (apps.json)
+        run: |
+          COMMIT_MSG=$(git log -1 --pretty=%s)
+          python3 scripts/update-altsource.py \
+            --manifest apps.json \
+            --repo "${{ github.repository }}" \
+            --version "${{ steps.package.outputs.version }}" \
+            --build "${{ steps.package.outputs.build_num }}" \
+            --tag "${{ steps.package.outputs.tag }}" \
+            --size "${{ steps.package.outputs.ipa_bytes }}" \
+            --notes "${COMMIT_MSG}"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if [ -n "$(git status --porcelain apps.json)" ]; then
+            git add apps.json
+            git commit -m "chore(sidestore): update apps.json for ${{ steps.package.outputs.tag }} [skip ci]"
+            git pull --rebase origin "${GITHUB_REF_NAME}" || true
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
+
       - name: Write Build Summary
         run: |
           {
@@ -93,12 +148,14 @@ jobs:
             echo ""
             echo "| 项目 | 详情 |"
             echo "| :--- | :--- |"
+            echo "| 版本 | **v${{ steps.package.outputs.version }}** (Build ${{ steps.package.outputs.build_num }}) |"
             echo "| 产物文件名 | \`AgentHub-unsigned.ipa\` |"
             echo "| IPA 包体大小 | **${{ steps.package.outputs.ipa_size }}** (${{ steps.package.outputs.ipa_bytes }} bytes) |"
             echo "| App 目录大小 | ${{ steps.package.outputs.app_size }} |"
             echo "| SHA-256 | \`${{ steps.package.outputs.sha256 }}\` |"
+            echo "| SideStore 订阅源 | \`https://raw.githubusercontent.com/${{ github.repository }}/main/apps.json\` |"
+            echo "| Direct IPA URL | https://github.com/${{ github.repository }}/releases/download/${{ steps.package.outputs.tag }}/AgentHub-unsigned.ipa |"
             echo "| Xcode 版本 | ${{ steps.xcode_info.outputs.xcode_version }} |"
             echo "| Commit SHA | \`${GITHUB_SHA}\` |"
-            echo "| 触发方式 | \`${GITHUB_EVENT_NAME}\` |"
-            echo "| Entitlements | 零付费权限（兼容免费 7 天签 / TrollStore / AltStore / SideStore / Sideloadly / 轻松签） |"
+            echo "| Entitlements | 零付费权限（兼容免费 7 天签 / SideStore / AltStore / TrollStore / Sideloadly / 轻松签） |"
           } >> "$GITHUB_STEP_SUMMARY"
