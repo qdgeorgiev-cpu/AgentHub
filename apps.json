@@ -18,6 +18,15 @@
       "category": "productivity",
       "versions": [
         {
+          "version": "2.2.0",
+          "buildVersion": "7",
+          "date": "2027-01-01T00:55:52Z",
+          "localizedDescription": "fix(cue): use local TextRead enum instead of Result<String?, String>",
+          "downloadURL": "https://github.com/qdgeorgiev-cpu/AgentHub/releases/download/v2.2.0-b7/AgentHub-unsigned.ipa",
+          "size": 2759304,
+          "minOSVersion": "16.0"
+        },
+        {
           "version": "2.1.0",
           "buildVersion": "6",
           "date": "2027-01-01T00:34:56Z",
