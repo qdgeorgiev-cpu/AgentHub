@@ -4,6 +4,7 @@ struct ProtocolChatPaneView: View {
     let assistant: AIAssistant
     @ObservedObject var hubVM: AssistantHubViewModel
     let onSwitchToWeb: () -> Void
+    let onIndependentLogin: () -> Void
     let onImportCookie: () -> Void
     let onOpenQuotaDetail: () -> Void
 
@@ -88,12 +89,12 @@ struct ProtocolChatPaneView: View {
                 .foregroundStyle(.primary)
                 .lineLimit(2)
             Spacer()
-            Button("网页") { onSwitchToWeb() }
-                .font(.caption2.weight(.semibold))
-                .buttonStyle(.bordered)
-            Button("Cookie") { onImportCookie() }
+            Button("独立登录") { onIndependentLogin() }
                 .font(.caption2.weight(.semibold))
                 .buttonStyle(.borderedProminent)
+            Button("Cookie") { onImportCookie() }
+                .font(.caption2.weight(.semibold))
+                .buttonStyle(.bordered)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -157,9 +158,9 @@ struct ProtocolChatPaneView: View {
                         .buttonStyle(.bordered)
 
                         Button {
-                            onSwitchToWeb()
+                            onIndependentLogin()
                         } label: {
-                            Label("切到网页窗口", systemImage: "globe")
+                            Label("独立重登", systemImage: "person.badge.key.fill")
                                 .font(.caption.weight(.semibold))
                         }
                         .buttonStyle(.bordered)
@@ -168,30 +169,30 @@ struct ProtocolChatPaneView: View {
                 .frame(maxWidth: 320)
             } else {
                 VStack(spacing: 10) {
-                    Text("尚未同步该账号登录凭证。你可以任选以下一种方式快速登录：")
+                    Text("推荐使用「手机独立登录」，会生成手机专属会话，电脑网页退出登录也不会影响手机对话：")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 16)
 
                     Button {
-                        onImportCookie()
+                        onIndependentLogin()
                     } label: {
-                        Label("粘贴 Cookie 导入登录（推荐）", systemImage: "key.fill")
+                        Label("手机独立登录（电脑退出不掉线）", systemImage: "person.badge.key.fill")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Color(hex: assistant.accentHex))
 
                     Button {
-                        onSwitchToWeb()
+                        onImportCookie()
                     } label: {
-                        Label("在网页窗口登录（登录后自动同步）", systemImage: "globe")
+                        Label("粘贴 Cookie / Token 导入", systemImage: "key.fill")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
                 }
-                .frame(maxWidth: 290)
+                .frame(maxWidth: 295)
                 .padding(.top, 4)
             }
         }

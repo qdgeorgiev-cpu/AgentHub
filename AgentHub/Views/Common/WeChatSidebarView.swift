@@ -31,6 +31,7 @@ struct WeChatSidebarView: View {
 
     @State private var searchText: String = ""
     @State private var cookieImportTarget: AIAssistant?
+    @State private var independentLoginTarget: AIAssistant?
 
     private var groupedPlatformSections: [(platform: PlatformProtocolKind, accounts: [AIAssistant])] {
         let order: [PlatformProtocolKind] = [.gemini, .hark, .cue, .muse, .pickle, .custom]
@@ -52,6 +53,15 @@ struct WeChatSidebarView: View {
         .background(Color(.secondarySystemBackground))
         .overlay(alignment: .trailing) {
             Divider()
+        }
+        .sheet(item: $independentLoginTarget) { target in
+            IndependentLoginSheet(
+                assistant: target,
+                hubVM: hubVM,
+                onOpenCookieImport: {
+                    cookieImportTarget = target
+                }
+            )
         }
         .sheet(item: $cookieImportTarget) { target in
             CookieImportSheet(assistant: target, hubVM: hubVM)
@@ -694,6 +704,12 @@ struct WeChatSidebarView: View {
             } label: {
                 Label("刷新实时额度", systemImage: "arrow.triangle.2.circlepath")
             }
+        }
+
+        Button {
+            independentLoginTarget = assistant
+        } label: {
+            Label("手机独立登录（电脑退出不掉线）", systemImage: "person.badge.key.fill")
         }
 
         Button {

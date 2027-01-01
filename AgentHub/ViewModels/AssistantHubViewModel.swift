@@ -339,6 +339,17 @@ final class AssistantHubViewModel: ObservableObject {
     // MARK: - Cookie Import & Real-Time Quota Sync
 
     func importCookies(rawText: String, for assistant: AIAssistant) async -> (Bool, String) {
+        // 若粘贴的是 Cue 回调链接（含 login_code），自动调用官方接口换取真实独立 Token
+        if assistant.platformKind == .cue,
+           NativeIndependentLoginManager.extractCueCredential(from: rawText) != nil {
+            switch await NativeIndependentLoginManager.shared.resolveCueCallbackURL(rawText) {
+            case .success(let exchangedItems):
+                return await applyIndependentLoginCookies(exchangedItems, for: assistant)
+            case .failure(let err):
+                return (false, err.localizedDescription)
+            }
+        }
+
         let parsed = AccountCookieStore.parsePastedCookies(
             rawText,
             for: assistant.platformKind,
@@ -348,27 +359,57 @@ final class AssistantHubViewModel: ObservableObject {
             return (false, "未能解析到有效 Cookie，请检查粘贴格式（支持 JSON、Cookie Header、Netscape 或 Cue Token）。")
         }
 
+        return await applyIndependentLoginCookies(parsed, for: assistant)
+    }
+
+    func applyIndependentLoginCookies(
+        _ parsed: [ParsedCookieItem],
+        for assistant: AIAssistant,
+        preverifiedSnapshot: AccountQuotaSnapshot? = nil
+    ) async -> (Bool, String) {
         let header = AccountCookieStore.buildCookieHeader(from: parsed)
+        guard !header.isEmpty else {
+            return (false, "未提取到有效 Cookie 内容，请重试登录。")
+        }
+
         AccountCookieStore.shared.saveCookieHeader(header, for: assistant.id)
         await AccountCookieStore.shared.injectCookies(parsed, into: assistant)
 
+        if let idx = assistants.firstIndex(where: { $0.id == assistant.id }) {
+            // 重新独立登录新会话时重置旧 boundThreadID，防止跨号串会话
+            assistants[idx].boundThreadID = ""
+            if assistants[idx].platformKind.supportsNativeChat {
+                assistants[idx].preferredDisplayMode = .native
+            }
+            if let snap = preverifiedSnapshot {
+                assistants[idx].quotaSnapshot = snap
+            }
+            persist()
+        }
+        protocolNotices.removeValue(forKey: assistant.id)
+
         if webViewPool.existingWebView(for: assistant.id, scope: .hub) != nil {
             webViewPool.reload(assistant: assistant, scope: .hub)
+        }
+
+        if let snap = preverifiedSnapshot, snap.isLoggedIn {
+            showToast("「\(assistant.name)」独立登录成功（\(snap.summaryText)）")
+            return (true, "手机独立登录成功（\(snap.summaryText)），与电脑端彻底隔离！")
         }
 
         if assistant.platformKind.supportsNativeQuota {
             await refreshQuota(for: assistant, silent: false)
             if let snap = assistants.first(where: { $0.id == assistant.id })?.quotaSnapshot {
                 if snap.isLoggedIn {
-                    return (true, "已导入 \(parsed.count) 条 Cookie，登录校验成功（\(snap.summaryText)）")
+                    return (true, "登录校验成功（\(snap.summaryText)），已保存至独立安全容器。")
                 } else {
-                    return (false, snap.statusNote ?? "Cookie 已导入，但登录校验未通过，请确认 Cookie 未过期。")
+                    return (false, snap.statusNote ?? "登录凭证已写入，但校验未通过，请重试。")
                 }
             }
         }
 
-        showToast("已导入 \(parsed.count) 条 Cookie 至「\(assistant.name)」")
-        return (true, "已导入 \(parsed.count) 条 Cookie，并已同步至该账号独立容器。")
+        showToast("已保存「\(assistant.name)」的独立登录态")
+        return (true, "已保存 \(parsed.count) 条登录凭证至该账号独立容器。")
     }
 
     func syncWebViewCookiesAndRefreshQuota(for assistant: AIAssistant) async {

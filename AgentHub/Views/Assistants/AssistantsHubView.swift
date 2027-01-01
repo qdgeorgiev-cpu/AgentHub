@@ -11,6 +11,7 @@ struct AssistantsHubView: View {
     @State private var editingAssistant: AIAssistant?
     @State private var inspectingAssistant: AIAssistant?
     @State private var cookieImportAssistant: AIAssistant?
+    @State private var independentLoginAssistant: AIAssistant?
     @State private var isAddingAssistant: Bool = false
 
     var body: some View {
@@ -42,6 +43,15 @@ struct AssistantsHubView: View {
                     editingAssistant = item
                 },
                 onImportCookie: {
+                    cookieImportAssistant = item
+                }
+            )
+        }
+        .sheet(item: $independentLoginAssistant) { item in
+            IndependentLoginSheet(
+                assistant: item,
+                hubVM: hubVM,
+                onOpenCookieImport: {
                     cookieImportAssistant = item
                 }
             )
@@ -185,6 +195,12 @@ struct AssistantsHubView: View {
                 }
 
                 Menu {
+                    Button {
+                        independentLoginAssistant = assistant
+                    } label: {
+                        Label("手机独立登录（电脑退出不掉线）", systemImage: "person.badge.key.fill")
+                    }
+
                     if assistant.platformKind.supportsNativeQuota {
                         Button {
                             Task { await hubVM.syncWebViewCookiesAndRefreshQuota(for: assistant) }
@@ -382,6 +398,9 @@ struct AssistantsHubView: View {
                         hubVM: hubVM,
                         onSwitchToWeb: {
                             hubVM.setDisplayMode(.web, for: current)
+                        },
+                        onIndependentLogin: {
+                            independentLoginAssistant = current
                         },
                         onImportCookie: {
                             cookieImportAssistant = current

@@ -30,6 +30,10 @@ struct CookieImportSheet: View {
                         Text(platformHint)
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        Label("注意：从电脑导出的 Cookie 与电脑共用会话，电脑切号时请直接关闭无痕窗口，切勿点网页「退出登录」；想彻底不掉线请优先用「手机独立登录」。", systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(Color.orange)
+                            .padding(.top, 2)
                     }
                     .padding(.vertical, 2)
                 }
