@@ -65,12 +65,18 @@ enum PlatformProtocolKind: String, Codable, CaseIterable, Identifiable, Hashable
         }
     }
 
+    /// 默认支持原生协议直连与多账号的核心平台列表
+    static let activePlatforms: [PlatformProtocolKind] = [.gemini, .hark, .cue, .muse]
+
+    /// 账号编辑器中可选的平台类型（不含已下线的 Pickle）
+    static let pickerPlatforms: [PlatformProtocolKind] = [.gemini, .hark, .cue, .muse, .custom]
+
     /// 是否支持纯原生 Swift 协议聊天直连
     var supportsNativeChat: Bool {
         switch self {
-        case .hark, .cue, .gemini:
+        case .hark, .muse, .cue, .gemini:
             return true
-        case .muse, .pickle, .custom:
+        case .pickle, .custom:
             return false
         }
     }

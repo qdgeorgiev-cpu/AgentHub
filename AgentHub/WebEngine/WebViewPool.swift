@@ -88,7 +88,7 @@ final class WebViewPool: NSObject, ObservableObject {
             $0.mode == .web && !$0.needsSetup && $0.preferredDisplayMode == .web && $0.id != activeID
         }
         let prioritized = readyWebs.sorted { a, b in
-            let order: [PlatformProtocolKind] = [.muse, .pickle, .gemini, .hark, .cue, .custom]
+            let order: [PlatformProtocolKind] = [.gemini, .hark, .cue, .muse, .custom]
             let idxA = order.firstIndex(of: a.platformKind) ?? 99
             let idxB = order.firstIndex(of: b.platformKind) ?? 99
             return idxA < idxB

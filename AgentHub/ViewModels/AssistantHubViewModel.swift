@@ -6,6 +6,7 @@ import UIKit
 final class AssistantHubViewModel: ObservableObject {
     private static let filename = "assistants.json"
     private static let v20MigrationKey = "agenthub.presets.v2_0_migrated"
+    private static let v21MigrationKey = "agenthub.presets.v2_1_migrated"
 
     @Published var assistants: [AIAssistant] = []
     @Published var selectedAssistantID: UUID?
@@ -30,15 +31,17 @@ final class AssistantHubViewModel: ObservableObject {
         return assistants.first(where: { $0.id == id }) ?? assistants.first
     }
 
-    // MARK: - Load & v2.0 Migration
+    // MARK: - Load & v2.0 / v2.1 Migration
 
     func loadAssistants() {
         if let saved = JSONFileStore.shared.load([AIAssistant].self, from: Self.filename), !saved.isEmpty {
             assistants = saved
             migrateToV2IfNeeded()
+            migrateToV21IfNeeded()
         } else {
             assistants = AIAssistant.defaultPresets
             UserDefaults.standard.set(true, forKey: Self.v20MigrationKey)
+            UserDefaults.standard.set(true, forKey: Self.v21MigrationKey)
             persist()
         }
 
@@ -84,7 +87,7 @@ final class AssistantHubViewModel: ObservableObject {
                 }
                 assistants[i].preferredDisplayMode = .native
             case .muse:
-                assistants[i].preferredDisplayMode = .web
+                assistants[i].preferredDisplayMode = .native
             case .pickle, .custom:
                 break
             }
@@ -98,6 +101,23 @@ final class AssistantHubViewModel: ObservableObject {
         }
 
         UserDefaults.standard.set(true, forKey: Self.v20MigrationKey)
+        persist()
+    }
+
+    private func migrateToV21IfNeeded() {
+        guard !UserDefaults.standard.bool(forKey: Self.v21MigrationKey) else { return }
+
+        // 1. 按用户要求移除无原生协议的 Pickle 预置
+        assistants.removeAll {
+            $0.id == AIAssistant.legacyPickleID || $0.platformKind == .pickle
+        }
+
+        // 2. 将已有 Muse 账号默认切换为原生 Noise XX 对话模式
+        for i in assistants.indices where assistants[i].platformKind == .muse {
+            assistants[i].preferredDisplayMode = .native
+        }
+
+        UserDefaults.standard.set(true, forKey: Self.v21MigrationKey)
         persist()
     }
 

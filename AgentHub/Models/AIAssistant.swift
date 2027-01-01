@@ -188,6 +188,7 @@ struct AIAssistant: Identifiable, Codable, Hashable, Sendable {
     }
 
     static let legacyHeyMomoID = UUID(uuidString: "11111111-1111-4111-8111-111111111106")!
+    static let legacyPickleID = UUID(uuidString: "11111111-1111-4111-8111-111111111103")!
 
     static let harkPreset = AIAssistant(
         id: UUID(uuidString: "11111111-1111-4111-8111-111111111101") ?? UUID(),
@@ -214,7 +215,7 @@ struct AIAssistant: Identifiable, Codable, Hashable, Sendable {
         settingsURLString: "https://muse.ai",
         quotaURLString: "https://muse.ai",
         platformKind: .muse,
-        preferredDisplayMode: .web
+        preferredDisplayMode: .native
     )
 
     static let cuePreset = AIAssistant(
@@ -245,24 +246,11 @@ struct AIAssistant: Identifiable, Codable, Hashable, Sendable {
         preferredDisplayMode: .native
     )
 
-    static let picklePreset = AIAssistant(
-        id: UUID(uuidString: "11111111-1111-4111-8111-111111111103") ?? UUID(),
-        name: "Pickle · 主号",
-        mode: .web,
-        urlString: "https://pickle.com",
-        symbolName: "bolt.circle.fill",
-        accentHex: "#16A34A",
-        useIsolatedDataStore: true,
-        platformKind: .pickle,
-        preferredDisplayMode: .web
-    )
-
     static let defaultPresets: [AIAssistant] = [
         geminiAgentPreset,
         harkPreset,
         cuePreset,
-        musePreset,
-        picklePreset
+        musePreset
     ]
 
     static let availableSymbols: [String] = [

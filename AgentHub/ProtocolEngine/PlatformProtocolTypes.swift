@@ -110,7 +110,12 @@ enum PlatformProtocolRouter {
                 onProgress: onProgress
             )
         case .muse:
-            return .fallbackWebView("Muse 聊天通道采用 Noise 加密协议，已为你同步精确实时额度，请切换「网页窗口」直接对话。")
+            return await MuseProtocolClient.sendMessage(
+                prompt: prompt,
+                boundSessionID: assistant.boundThreadID,
+                cookieHeader: cookieHeader,
+                onProgress: onProgress
+            )
         case .pickle, .custom:
             return .fallbackWebView("该平台请使用「网页窗口」进行对话。")
         }

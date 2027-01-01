@@ -39,6 +39,12 @@ enum NetworkWarmup {
                     urls.append(root)
                 }
             }
+            if assistant.platformKind == .muse, !hosts.contains("hatch.metaaivm.com") {
+                hosts.insert("hatch.metaaivm.com")
+                if let gw = URL(string: "https://hatch.metaaivm.com/") {
+                    urls.append(gw)
+                }
+            }
         }
 
         for profile in profiles {

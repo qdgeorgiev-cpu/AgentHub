@@ -124,7 +124,7 @@ struct CookieImportSheet: View {
         case .cue:
             return "支持粘贴 cue.im / manus.im 的 Cookie、cue:// 回调链接或直接粘贴 cue_session_id Token，导入后立即同步积分并启用原生流式对话。"
         case .muse:
-            return "在「网页窗口」登录或粘贴 muse.ai 的 Cookie，导入后立即同步实时订阅额度与重置时间。"
+            return "在「网页窗口」登录或粘贴 muse.ai 的 Cookie，导入后即可启用 Noise XX 加密原生直连对话，并同步实时订阅额度与重置时间（如遇机密 CVM 实例会自动提示切回网页）。"
         case .pickle, .custom:
             return "支持粘贴 Cookie-Editor 导出的 JSON 或标准 Cookie Header，自动注入该账号的独立隔离容器。"
         }

@@ -584,7 +584,7 @@ struct WeChatSidebarView: View {
     private func addAIMenuButton(compact: Bool) -> some View {
         Menu {
             Section("一键新增独立多开账号") {
-                ForEach([PlatformProtocolKind.gemini, .hark, .cue, .muse, .pickle]) { kind in
+                ForEach(PlatformProtocolKind.activePlatforms) { kind in
                     Button {
                         let created = hubVM.addAccount(for: kind)
                         selection = .webAssistant(created.id)

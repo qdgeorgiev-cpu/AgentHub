@@ -174,7 +174,7 @@ struct SettingsView: View {
 
                 // 6. 关于信息
                 Section("关于 AgentHub") {
-                    LabeledContent("版本", value: "2.0.0")
+                    LabeledContent("版本", value: "2.1.0")
                     LabeledContent("独立 DataStore 隔离", value: WebViewConfigFactory.supportsPerAssistantIsolation ? "支持 (iOS 17+)" : "兼容模式 (iOS 16)")
                     LabeledContent("自签兼容模式", value: "零付费 Entitlements")
                 }

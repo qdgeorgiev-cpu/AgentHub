@@ -32,7 +32,7 @@ struct AssistantEditorSheet: View {
                     TextField("账号名称（如 Hark · 大号 / Gemini · 账号 2）", text: $draft.name)
 
                     Picker("所属平台协议", selection: $draft.platformKind) {
-                        ForEach(PlatformProtocolKind.allCases) { kind in
+                        ForEach(PlatformProtocolKind.pickerPlatforms) { kind in
                             Text(kind.displayName).tag(kind)
                         }
                     }
