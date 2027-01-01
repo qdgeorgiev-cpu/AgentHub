@@ -460,17 +460,23 @@ enum CueProtocolClient {
             await receiver.close()
         }
 
-        func nextText(timeout: Double) async -> Result<String?, String> {
+        enum TextRead {
+            case text(String)
+            case timeout
+            case closed(String)
+        }
+
+        func nextText(timeout: Double) async -> TextRead {
             guard let item = await receiver.next(timeoutSeconds: timeout) else {
-                return .success(nil)
+                return .timeout
             }
             switch item {
             case .text(let s):
-                return .success(s)
+                return .text(s)
             case .data(let d):
-                return .success(String(data: d, encoding: .utf8) ?? "")
+                return .text(String(data: d, encoding: .utf8) ?? "")
             case .closed(let msg):
-                return .failure(msg)
+                return .closed(msg)
             }
         }
 
@@ -479,12 +485,12 @@ enum CueProtocolClient {
             var opened = false
             for _ in 0..<8 {
                 switch await nextText(timeout: 10) {
-                case .failure(let err):
+                case .closed(let err):
                     await cleanup()
                     return .fallbackWebView("Cue 实时通道断开：\(err)")
-                case .success(nil):
+                case .timeout:
                     break
-                case .success(let text?):
+                case .text(let text):
                     if text == "2" {
                         try await wsTask.send(.string("3"))
                         continue
@@ -514,12 +520,12 @@ enum CueProtocolClient {
             var connected = false
             for _ in 0..<8 {
                 switch await nextText(timeout: 10) {
-                case .failure(let err):
+                case .closed(let err):
                     await cleanup()
                     return .fallbackWebView("Cue 鉴权连接中断：\(err)")
-                case .success(nil):
+                case .timeout:
                     break
-                case .success(let text?):
+                case .text(let text):
                     if text == "2" {
                         try await wsTask.send(.string("3"))
                         continue
@@ -597,7 +603,7 @@ enum CueProtocolClient {
                     break
                 }
 
-                // 若已收到文本但长时间未见后续状态包，6 秒静默自动收尾，避免死等
+                // 若已收到文本但长时间未见后续状态包，8 秒静默自动收尾，避免死等
                 if settleDeadline == nil,
                    let lastAt = acc.lastContentAt,
                    !lastEmitted.isEmpty,
@@ -614,17 +620,17 @@ enum CueProtocolClient {
                 }()
 
                 switch await nextText(timeout: waitSecs) {
-                case .failure(let err):
+                case .closed(let err):
                     await cleanup()
                     if !lastEmitted.isEmpty {
                         return .ok(PlatformProtocolReply(text: lastEmitted, boundThreadID: sessionUID))
                     }
                     return .fallbackWebView("Cue 实时连接断开：\(err)")
 
-                case .success(nil):
+                case .timeout:
                     continue
 
-                case .success(let text?):
+                case .text(let text):
                     if text == "2" {
                         try? await wsTask.send(.string("3"))
                         continue
