@@ -18,6 +18,15 @@
       "category": "productivity",
       "versions": [
         {
+          "version": "2.2.1",
+          "buildVersion": "8",
+          "date": "2027-01-01T04:50:12Z",
+          "localizedDescription": "fix(v2.2.1): add mandatory Sec-Fetch headers for Muse Hatch edge proxy and filter empty/expired duplicate cookies",
+          "downloadURL": "https://github.com/qdgeorgiev-cpu/AgentHub/releases/download/v2.2.1-b8/AgentHub-unsigned.ipa",
+          "size": 2765408,
+          "minOSVersion": "16.0"
+        },
+        {
           "version": "2.2.0",
           "buildVersion": "7",
           "date": "2027-01-01T00:55:52Z",
