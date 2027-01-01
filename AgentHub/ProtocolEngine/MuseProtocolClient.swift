@@ -1210,15 +1210,18 @@ enum MuseProtocolClient {
         let qStatus = ((usage["quotaStatus"] as? String) ?? (usage["quota_status"] as? String) ?? "").uppercased()
         let tierName = (sub["tier"] as? [String: Any])?["name"] as? String
         let rowLabel = (sub["usageRowLabel"] as? String) ?? (sub["usage_row_label"] as? String)
-        let resetEpoch: Double? = (usage["resetsAt"] as? Double)
-            ?? (usage["resetAt"] as? Double)
-            ?? (usage["resets_at"] as? Double)
-            ?? (usage["resetsAt"] as? Int).map(Double.init)
-            ?? (usage["resetAt"] as? Int).map(Double.init)
-            ?? (usage["resets_at"] as? Int).map(Double.init)
-        let resetText = ProtocolDateHelper.formatResetCountdown(
-            isoString: (usage["resetsAt"] as? String) ?? (usage["resetAt"] as? String) ?? (usage["resets_at"] as? String)
-        ) ?? ProtocolDateHelper.formatResetCountdown(epochValue: resetEpoch)
+        let resetEpoch: Double? = {
+            for key in ["resetsAt", "resetAt", "resets_at"] {
+                if let val = usage[key] as? Double { return val }
+                if let val = usage[key] as? Int { return Double(val) }
+            }
+            return nil
+        }()
+        let resetISO: String? = (usage["resetsAt"] as? String)
+            ?? (usage["resetAt"] as? String)
+            ?? (usage["resets_at"] as? String)
+        let resetText = ProtocolDateHelper.formatResetCountdown(isoString: resetISO)
+            ?? ProtocolDateHelper.formatResetCountdown(epochValue: resetEpoch)
 
         let rawPct: Double? = (usage["percentUsed"] as? Double)
             ?? (usage["percent_used"] as? Double)
