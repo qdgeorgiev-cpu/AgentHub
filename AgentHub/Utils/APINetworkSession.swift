@@ -33,6 +33,23 @@ enum APINetworkSession {
         config.httpCookieAcceptPolicy = .never
         return URLSession(configuration: config)
     }()
+
+    /// 供 Muse / Cue 实时 WebSocket 通道使用：禁用 waitsForConnectivity 以便在代理异常或握手失败时快速返回诊断信息
+    static func makeWebSocketConfiguration() -> URLSessionConfiguration {
+        let config = URLSessionConfiguration.ephemeral
+        config.waitsForConnectivity = false
+        config.timeoutIntervalForRequest = 20
+        config.timeoutIntervalForResource = 300
+        config.networkServiceType = .responsiveData
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        config.allowsConstrainedNetworkAccess = true
+        config.allowsExpensiveNetworkAccess = true
+        return config
+    }
 }
 
 /// 应用启动时并发预热常用 AI 站点与原生协议网关域名的 DNS + TCP + TLS 握手，显著降低首次发消息延迟

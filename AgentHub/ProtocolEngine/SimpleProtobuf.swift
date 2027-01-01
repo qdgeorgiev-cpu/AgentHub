@@ -16,7 +16,8 @@ struct SimplePbWriter {
     }
 
     private mutating func writeTag(field: UInt32, wire: UInt32) {
-        writeVarint(UInt64((field << 3) | wire))
+        let tag = (UInt64(field) << 3) | UInt64(wire & 7)
+        writeVarint(tag)
     }
 
     func uint(_ field: UInt32, _ value: UInt64) -> SimplePbWriter {
@@ -87,16 +88,21 @@ enum SimplePbDecoder {
                 guard let v = readVarint() else { return nil }
                 out.append(SimplePbField(field: field, intValue: v, bytesValue: nil))
             case 2:
-                guard let len64 = readVarint() else { return nil }
-                let len = Int(len64)
-                guard len >= 0, pos + len <= bytes.count else { return nil }
+                guard let len64 = readVarint(),
+                      let len = Int(exactly: len64),
+                      len >= 0,
+                      len <= bytes.count - pos else {
+                    return nil
+                }
                 let slice = Data(bytes[pos..<(pos + len)])
                 pos += len
                 out.append(SimplePbField(field: field, intValue: nil, bytesValue: slice))
             case 1:
-                pos = min(pos + 8, bytes.count)
+                guard bytes.count - pos >= 8 else { return nil }
+                pos += 8
             case 5:
-                pos = min(pos + 4, bytes.count)
+                guard bytes.count - pos >= 4 else { return nil }
+                pos += 4
             default:
                 return nil
             }

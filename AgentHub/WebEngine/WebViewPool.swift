@@ -134,7 +134,12 @@ final class WebViewPool: NSObject, ObservableObject {
         )
 
         let webView = WKWebView(frame: .zero, configuration: config)
-        webView.customUserAgent = UserAgentPresets.string(for: assistant.userAgentMode)
+        if assistant.platformKind == .gemini && assistant.userAgentMode == .mobileSafari {
+            // 保留系统真实 WebKit/iOS 指纹 + applicationNameForUserAgent，避免 Google 登录 403
+            webView.customUserAgent = nil
+        } else {
+            webView.customUserAgent = UserAgentPresets.string(for: assistant.userAgentMode)
+        }
         webView.pageZoom = CGFloat(min(max(assistant.pageZoom, 0.6), 1.35))
         webView.allowsBackForwardNavigationGestures = true
         webView.navigationDelegate = self
@@ -212,10 +217,14 @@ final class WebViewPool: NSObject, ObservableObject {
         for scope in [WebViewScope.hub, .compare] {
             let key = WebViewSlotKey(assistantID: assistant.id, scope: scope)
             guard let webView = webViews[key] else { continue }
-            webView.customUserAgent = UserAgentPresets.string(for: assistant.userAgentMode)
+            if assistant.platformKind == .gemini && assistant.userAgentMode == .mobileSafari {
+                webView.customUserAgent = nil
+            } else {
+                webView.customUserAgent = UserAgentPresets.string(for: assistant.userAgentMode)
+            }
             webView.configuration.defaultWebpagePreferences.preferredContentMode =
                 assistant.userAgentMode == .desktopSafari ? .desktop : .mobile
-            configuredSignature[key] = "\(assistant.useIsolatedDataStore)-\(assistant.userAgentMode.rawValue)"
+            configuredSignature[key] = "\(assistant.useIsolatedDataStore)-\(assistant.userAgentMode.rawValue)-\(NativeAppShellScript.isEnabled)"
             webView.reload()
         }
     }
@@ -514,7 +523,7 @@ extension WebViewPool: WKUIDelegate {
     ) -> WKWebView? {
         // 完整支持 Google / Apple / Meta OAuth 弹窗（target="_blank" / window.open）
         let popup = WKWebView(frame: .zero, configuration: configuration)
-        popup.customUserAgent = webView.customUserAgent ?? UserAgentPresets.mobileSafari
+        popup.customUserAgent = webView.customUserAgent
         popup.allowsBackForwardNavigationGestures = true
 
         let coordinator = OAuthPopupDelegate { [weak self] in
@@ -546,7 +555,7 @@ extension WebViewPool: WKUIDelegate {
         initiatedByFrame frame: WKFrameInfo,
         completionHandler: @escaping () -> Void
     ) {
-        guard let presenter = Self.topViewController() else {
+        guard let presenter = Self.presentableTopViewController() else {
             completionHandler()
             return
         }
@@ -561,7 +570,7 @@ extension WebViewPool: WKUIDelegate {
         initiatedByFrame frame: WKFrameInfo,
         completionHandler: @escaping (Bool) -> Void
     ) {
-        guard let presenter = Self.topViewController() else {
+        guard let presenter = Self.presentableTopViewController() else {
             completionHandler(false)
             return
         }
@@ -578,7 +587,7 @@ extension WebViewPool: WKUIDelegate {
         initiatedByFrame frame: WKFrameInfo,
         completionHandler: @escaping (String?) -> Void
     ) {
-        guard let presenter = Self.topViewController() else {
+        guard let presenter = Self.presentableTopViewController() else {
             completionHandler(nil)
             return
         }
@@ -591,7 +600,7 @@ extension WebViewPool: WKUIDelegate {
         presenter.present(alert, animated: true)
     }
 
-    private static func topViewController() -> UIViewController? {
+    private static func presentableTopViewController() -> UIViewController? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let root = scenes.first(where: { $0.activationState == .foregroundActive })?.windows.first(where: \.isKeyWindow)?.rootViewController
             ?? scenes.first?.windows.first?.rootViewController
@@ -599,7 +608,14 @@ extension WebViewPool: WKUIDelegate {
         while let presented = current?.presentedViewController {
             current = presented
         }
-        return current
+        guard let presenter = current,
+              presenter.presentedViewController == nil,
+              !presenter.isBeingDismissed,
+              !presenter.isBeingPresented,
+              presenter.view.window != nil else {
+            return nil
+        }
+        return presenter
     }
 }
 

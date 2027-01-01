@@ -9,6 +9,7 @@ struct ProtocolChatPaneView: View {
     let onOpenQuotaDetail: () -> Void
 
     @State private var inputText: String = ""
+    @State private var lastAutoScrollAt: Date = .distantPast
 
     private var messages: [ChatMessage] {
         hubVM.messages(for: assistant.id)
@@ -60,13 +61,15 @@ struct ProtocolChatPaneView: View {
                     }
                     .background(Color(.systemGroupedBackground))
                     .scrollDismissesKeyboard(.interactively)
-                    .onChange(of: messages.last?.content ?? "") { _ in
-                        withAnimation(.easeOut(duration: 0.15)) {
-                            proxy.scrollTo("protocol-bottom", anchor: .bottom)
-                        }
+                    .onChange(of: messages.last?.content.count ?? 0) { _ in
+                        let now = Date()
+                        guard now.timeIntervalSince(lastAutoScrollAt) >= 0.2 else { return }
+                        lastAutoScrollAt = now
+                        proxy.scrollTo("protocol-bottom", anchor: .bottom)
                     }
                     .onChange(of: messages.count) { _ in
-                        withAnimation(.easeOut(duration: 0.2)) {
+                        lastAutoScrollAt = Date()
+                        DispatchQueue.main.async {
                             proxy.scrollTo("protocol-bottom", anchor: .bottom)
                         }
                     }
@@ -81,14 +84,17 @@ struct ProtocolChatPaneView: View {
     // MARK: - Subviews
 
     private func noticeBanner(_ text: String) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             Image(systemName: "exclamationmark.circle.fill")
                 .foregroundStyle(.orange)
             Text(text)
                 .font(.caption)
                 .foregroundStyle(.primary)
-                .lineLimit(2)
-            Spacer()
+                .lineLimit(3)
+            Spacer(minLength: 4)
+            Button("网页") { onSwitchToWeb() }
+                .font(.caption2.weight(.semibold))
+                .buttonStyle(.bordered)
             Button("独立登录") { onIndependentLogin() }
                 .font(.caption2.weight(.semibold))
                 .buttonStyle(.borderedProminent)

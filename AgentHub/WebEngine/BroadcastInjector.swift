@@ -27,7 +27,7 @@ final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
 
 @MainActor
 final class BroadcastInjector: NSObject, WKScriptMessageHandler {
-    static let messageHandlerName = "agentHubBroadcast"
+    nonisolated static let messageHandlerName = "agentHubBroadcast"
 
     private var pendingContinuations: [String: CheckedContinuation<BroadcastResult, Never>] = [:]
 
@@ -105,7 +105,7 @@ final class BroadcastInjector: NSObject, WKScriptMessageHandler {
         continuation.resume(returning: result)
     }
 
-    nonisolated func userContentController(
+    func userContentController(
         _ userContentController: WKUserContentController,
         didReceive message: WKScriptMessage
     ) {
@@ -118,10 +118,7 @@ final class BroadcastInjector: NSObject, WKScriptMessageHandler {
         let method = dict["method"] as? String ?? ""
         let reason = dict["reason"] as? String ?? ""
         let result = BroadcastResult(success: success, method: method, reason: reason)
-
-        Task { @MainActor in
-            self.completePending(requestId: requestId, result: result)
-        }
+        self.completePending(requestId: requestId, result: result)
     }
 
     private static let fallbackInjectorScript = """

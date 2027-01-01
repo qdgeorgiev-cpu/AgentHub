@@ -6,9 +6,13 @@ import Foundation
 /// - 缓存的 SNlM0e 失效时自动强制刷新一次并重试，支持多轮上下文记忆（gemini://cid/rid/rcid）
 enum GeminiProtocolClient {
     private static let appURL = "https://gemini.google.com/app"
+    private static let fallbackAppURL = "https://gemini.google.com/u/0/app"
+    private static let rotateCookiesURL = "https://accounts.google.com/RotateCookies"
     private static let generateURL =
         "https://gemini.google.com/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate"
     private static let defaultBL = "boq_assistant-bard-web-server_20260101.00_p0"
+    private static let chrome136UA =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
 
     struct SessionInfo: Sendable {
         let snlm0e: String
@@ -17,7 +21,17 @@ enum GeminiProtocolClient {
         let email: String?
         let displayName: String?
         let planHint: String?
+        let effectiveCookieHeader: String
         let fetchedAt: Date
+        let lastRotateAt: Date
+    }
+
+    private enum RotateResult: Sendable {
+        case rotated(String)
+        case unchanged
+        case authFailed(String)
+        case rateLimited
+        case transientError(String)
     }
 
     private actor SessionCache {
@@ -68,66 +82,243 @@ enum GeminiProtocolClient {
     ) async -> PlatformProtocolOutcome<SessionInfo> {
         let cleanCookie = cookieHeader.trimmingCharacters(in: .whitespacesAndNewlines)
         guard AccountCookieStore.extractCookieValue(named: "__Secure-1PSID", from: cleanCookie) != nil else {
-            return .needsAuth("缺少 Gemini 登录 Cookie（需包含 __Secure-1PSID），请在外部浏览器登录 gemini.google.com 后导入 Cookie，或切到网页窗口登录。")
+            return .needsAuth("缺少 Gemini 登录 Cookie（需包含 __Secure-1PSID），请在独立登录窗口登录 Google，或从电脑浏览器导出 Cookie 粘贴。")
         }
 
         if !forceRefresh, let cached = await cache.get(accountID) {
-            return .ok(cached)
+            if Date().timeIntervalSince(cached.lastRotateAt) < 420 {
+                return .ok(cached)
+            }
+            let rotateOutcome = await rotateCookies(cookieHeader: cached.effectiveCookieHeader)
+            switch rotateOutcome {
+            case .rotated(let newTS):
+                let merged = mergeCookieValue(name: "__Secure-1PSIDTS", value: newTS, into: cached.effectiveCookieHeader)
+                AccountCookieStore.shared.saveCookieHeader(merged, for: accountID)
+                let updated = SessionInfo(
+                    snlm0e: cached.snlm0e,
+                    bl: cached.bl,
+                    fsid: cached.fsid,
+                    email: cached.email,
+                    displayName: cached.displayName,
+                    planHint: cached.planHint,
+                    effectiveCookieHeader: merged,
+                    fetchedAt: cached.fetchedAt,
+                    lastRotateAt: Date()
+                )
+                await cache.set(accountID, info: updated)
+                return .ok(updated)
+            case .authFailed(let msg):
+                await cache.remove(accountID)
+                return .needsAuth(msg)
+            case .unchanged, .rateLimited, .transientError:
+                return .ok(cached)
+            }
         }
 
-        guard let url = URL(string: appURL) else {
-            return .fallbackWebView("Gemini 地址无效")
+        // 先尝试通过 Google RotateCookies 刷新 __Secure-1PSIDTS（参考 protocol_gemini.rs）
+        var effectiveCookie = cleanCookie
+        let rotateOutcome = await rotateCookies(cookieHeader: cleanCookie)
+        switch rotateOutcome {
+        case .rotated(let newTS):
+            effectiveCookie = mergeCookieValue(name: "__Secure-1PSIDTS", value: newTS, into: cleanCookie)
+            AccountCookieStore.shared.saveCookieHeader(effectiveCookie, for: accountID)
+        case .authFailed(let msg):
+            await cache.remove(accountID)
+            return .needsAuth(msg)
+        case .unchanged, .rateLimited, .transientError:
+            break
         }
 
-        var req = URLRequest(url: url, timeoutInterval: 22)
-        req.httpMethod = "GET"
+        // 依次请求 /app 与 /u/0/app（兼容多 Google 账号默认路由）
+        var lastFailure: PlatformProtocolOutcome<SessionInfo>?
+        for targetURLStr in [appURL, fallbackAppURL] {
+            guard let url = URL(string: targetURLStr) else { continue }
+            var req = URLRequest(url: url, timeoutInterval: 25)
+            req.httpMethod = "GET"
+            req.networkServiceType = .responsiveData
+            req.setValue(chrome136UA, forHTTPHeaderField: "User-Agent")
+            req.setValue(effectiveCookie, forHTTPHeaderField: "Cookie")
+            req.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
+            req.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+            req.setValue(targetURLStr, forHTTPHeaderField: "Referer")
+            req.setValue("\"Chromium\";v=\"136\", \"Google Chrome\";v=\"136\", \"Not.A/Brand\";v=\"99\"", forHTTPHeaderField: "sec-ch-ua")
+            req.setValue("?0", forHTTPHeaderField: "sec-ch-ua-mobile")
+            req.setValue("\"macOS\"", forHTTPHeaderField: "sec-ch-ua-platform")
+            req.setValue("none", forHTTPHeaderField: "sec-fetch-site")
+            req.setValue("navigate", forHTTPHeaderField: "sec-fetch-mode")
+            req.setValue("document", forHTTPHeaderField: "sec-fetch-dest")
+
+            do {
+                let (data, resp) = try await APINetworkSession.streaming.data(for: req)
+                guard let http = resp as? HTTPURLResponse else {
+                    lastFailure = .fallbackWebView("Gemini 页面响应异常")
+                    continue
+                }
+
+                // 若响应返回了新的 __Secure-1PSIDTS，一并合并保存
+                if let rotatedFromPage = extractSetCookieValue(named: "__Secure-1PSIDTS", from: http) {
+                    effectiveCookie = mergeCookieValue(name: "__Secure-1PSIDTS", value: rotatedFromPage, into: effectiveCookie)
+                    AccountCookieStore.shared.saveCookieHeader(effectiveCookie, for: accountID)
+                }
+
+                let finalHost = http.url?.host?.lowercased() ?? ""
+                let finalPath = http.url?.path.lowercased() ?? ""
+                if finalHost.contains("accounts.google.com") || http.statusCode == 401 || http.statusCode == 403 {
+                    await cache.remove(accountID)
+                    return .needsAuth("Gemini 登录态已失效或需要重新验证，请点击「独立登录」或重新导入最新 Cookie。")
+                }
+                if finalHost.contains("consent.google.com") {
+                    return .fallbackWebView("Google 需要同意地区隐私条款，请先切到「网页窗口」点一次同意后再切回原生。")
+                }
+                if http.statusCode == 429 {
+                    return .fallbackWebView("Gemini 当前触发频控 (HTTP 429)，请稍后再试或更换稳定海外代理节点。")
+                }
+                guard (200...299).contains(http.statusCode) else {
+                    lastFailure = .fallbackWebView("访问 Gemini 页面失败 (HTTP \(http.statusCode))")
+                    continue
+                }
+                guard let html = String(data: data, encoding: .utf8) else {
+                    lastFailure = .fallbackWebView("读取 Gemini 页面失败")
+                    continue
+                }
+
+                if finalPath.contains("unsupported")
+                    || html.contains("isn't currently supported in your country")
+                    || html.contains("目前不支持您所在的国家")
+                    || html.contains("当前不支持你所在的国家") {
+                    return .fallbackWebView("当前代理节点所在地区不支持 Gemini（香港/大陆节点会被限制），请切换美/日/新/台节点后重试。")
+                }
+
+                guard let snlm0e = extractWIZToken("SNlM0e", from: html) else {
+                    lastFailure = .needsAuth("未能提取 Gemini 会话令牌 (SNlM0e)，可能是代理地区受限或 Cookie 已过期，请检查代理节点（美/日/新/台）或重新登录。")
+                    continue
+                }
+
+                let bl = extractWIZToken("cfb2h", from: html) ?? defaultBL
+                let fsid = extractWIZToken("FdrFJe", from: html) ?? ""
+                let email = extractWIZToken("oPEP7c", from: html).flatMap { $0.contains("@") ? $0 : nil }
+                let displayName = email?.split(separator: "@").first.map(String.init)
+                let planHint: String? = {
+                    if html.contains("Gemini Ultra") || html.contains("AI Ultra") { return "AI Ultra" }
+                    if html.contains("Gemini Advanced") || html.contains("AI Pro") { return "AI Pro" }
+                    return "已登录"
+                }()
+
+                let now = Date()
+                let info = SessionInfo(
+                    snlm0e: snlm0e,
+                    bl: bl,
+                    fsid: fsid,
+                    email: email,
+                    displayName: displayName,
+                    planHint: planHint,
+                    effectiveCookieHeader: effectiveCookie,
+                    fetchedAt: now,
+                    lastRotateAt: now
+                )
+                await cache.set(accountID, info: info)
+                return .ok(info)
+            } catch {
+                lastFailure = .fallbackWebView("连接 Gemini 失败（请确认已开启海外代理）：\(error.localizedDescription)")
+            }
+        }
+
+        await cache.remove(accountID)
+        return lastFailure ?? .needsAuth("Gemini 登录校验失败，请重新登录或导入最新 Cookie。")
+    }
+
+    private static func rotateCookies(cookieHeader: String) async -> RotateResult {
+        guard let url = URL(string: rotateCookiesURL) else {
+            return .transientError("RotateCookies URL 无效")
+        }
+        var req = URLRequest(url: url, timeoutInterval: 18)
+        req.httpMethod = "POST"
         req.networkServiceType = .responsiveData
-        req.setValue(PlatformProtocolRouter.desktopChromeUA, forHTTPHeaderField: "User-Agent")
-        req.setValue(cleanCookie, forHTTPHeaderField: "Cookie")
-        req.setValue("text/html,application/xhtml+xml", forHTTPHeaderField: "Accept")
-        req.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+        req.setValue(chrome136UA, forHTTPHeaderField: "User-Agent")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("https://accounts.google.com", forHTTPHeaderField: "Origin")
+        req.setValue("https://accounts.google.com/", forHTTPHeaderField: "Referer")
+        req.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
+        req.httpBody = "[000,\"-0000000000000000000\"]".data(using: .utf8)
 
         do {
             let (data, resp) = try await APINetworkSession.streaming.data(for: req)
             guard let http = resp as? HTTPURLResponse else {
-                return .fallbackWebView("Gemini 页面响应异常")
+                return .transientError("RotateCookies 响应异常")
             }
-            if http.url?.host?.lowercased().contains("accounts.google.com") == true || http.statusCode == 401 || http.statusCode == 403 {
-                await cache.remove(accountID)
-                return .needsAuth("Gemini 登录态已失效，请重新导入最新 Cookie。")
+            let bodyText = String(data: data, encoding: .utf8) ?? ""
+            if ProtocolDateHelper.looksLikeHTMLChallenge(statusCode: http.statusCode, body: bodyText) {
+                return .transientError("代理或网络校验异常 (HTTP \(http.statusCode))")
             }
-            guard let html = String(data: data, encoding: .utf8) else {
-                return .fallbackWebView("读取 Gemini 页面失败")
+            if http.statusCode == 401 || http.statusCode == 403 {
+                return .authFailed("Gemini 登录态已失效，请点击「独立登录」或从电脑浏览器重新导出最新 Cookie。")
             }
-            guard let snlm0e = extractWIZToken("SNlM0e", from: html) else {
-                await cache.remove(accountID)
-                return .needsAuth("未能提取 Gemini 会话令牌 (SNlM0e)，Cookie 可能已过期，请从浏览器重新导出粘贴。")
+            if http.statusCode == 429 {
+                return .rateLimited
             }
-
-            let bl = extractWIZToken("cfb2h", from: html) ?? defaultBL
-            let fsid = extractWIZToken("FdrFJe", from: html) ?? ""
-            let email = extractWIZToken("oPEP7c", from: html).flatMap { $0.contains("@") ? $0 : nil }
-            let displayName = email?.split(separator: "@").first.map(String.init)
-            let planHint: String? = {
-                if html.contains("Gemini Ultra") || html.contains("AI Ultra") { return "AI Ultra" }
-                if html.contains("Gemini Advanced") || html.contains("AI Pro") { return "AI Pro" }
-                return "已登录"
-            }()
-
-            let info = SessionInfo(
-                snlm0e: snlm0e,
-                bl: bl,
-                fsid: fsid,
-                email: email,
-                displayName: displayName,
-                planHint: planHint,
-                fetchedAt: Date()
-            )
-            await cache.set(accountID, info: info)
-            return .ok(info)
+            guard (200...299).contains(http.statusCode) else {
+                return .transientError("RotateCookies HTTP \(http.statusCode)")
+            }
+            if let newTS = extractSetCookieValue(named: "__Secure-1PSIDTS", from: http) {
+                return .rotated(newTS)
+            }
+            return .unchanged
         } catch {
-            return .fallbackWebView("连接 Gemini 失败：\(error.localizedDescription)")
+            return .transientError(error.localizedDescription)
         }
+    }
+
+    private static func extractSetCookieValue(named target: String, from response: HTTPURLResponse) -> String? {
+        if let url = response.url,
+           let headers = response.allHeaderFields as? [String: String] {
+            let cookies = HTTPCookie.cookies(withResponseHeaderFields: headers, for: url)
+            if let hit = cookies.first(where: { $0.name == target }),
+               !hit.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return hit.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        // 兜底直接扫描 Set-Cookie 头文本（兼容多 Cookie 拼接格式）
+        for (rawKey, rawVal) in response.allHeaderFields {
+            guard String(describing: rawKey).caseInsensitiveCompare("Set-Cookie") == .orderedSame else { continue }
+            let text = String(describing: rawVal)
+            let marker = "\(target)="
+            if let range = text.range(of: marker) {
+                let rest = text[range.upperBound...]
+                let endIdx = rest.firstIndex(where: { $0 == ";" || $0 == "," || $0 == "\n" || $0 == "\r" }) ?? rest.endIndex
+                let val = String(rest[..<endIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !val.isEmpty {
+                    return val
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func mergeCookieValue(name: String, value: String, into rawCookie: String) -> String {
+        let cleanVal = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanVal.isEmpty else { return rawCookie.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+        var parts: [String] = []
+        var replaced = false
+        for seg in rawCookie.components(separatedBy: ";") {
+            let trimmed = seg.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if let eq = trimmed.firstIndex(of: "=") {
+                let key = String(trimmed[..<eq]).trimmingCharacters(in: .whitespaces)
+                if key == name {
+                    if !replaced {
+                        parts.append("\(name)=\(cleanVal)")
+                        replaced = true
+                    }
+                    continue
+                }
+            }
+            parts.append(trimmed)
+        }
+        if !replaced {
+            parts.append("\(name)=\(cleanVal)")
+        }
+        return parts.joined(separator: "; ")
     }
 
     // MARK: - Native StreamGenerate Chat
@@ -159,7 +350,7 @@ enum GeminiProtocolClient {
                 accountID: accountID,
                 session: session,
                 boundThreadState: boundThreadState,
-                cookieHeader: cleanCookie,
+                cookieHeader: session.effectiveCookieHeader,
                 onProgress: onProgress
             )
             switch result {
@@ -171,7 +362,7 @@ enum GeminiProtocolClient {
             }
         }
 
-        return .needsAuth("Gemini 登录态已失效，请重新导入最新 Cookie。")
+        return .needsAuth("Gemini 登录态已失效，请重新登录或导入最新 Cookie。")
     }
 
     private static func performStreamGenerate(
@@ -218,11 +409,17 @@ enum GeminiProtocolClient {
         var req = URLRequest(url: postURL, timeoutInterval: 120)
         req.httpMethod = "POST"
         req.networkServiceType = .responsiveData
-        req.setValue(PlatformProtocolRouter.desktopChromeUA, forHTTPHeaderField: "User-Agent")
+        req.setValue(chrome136UA, forHTTPHeaderField: "User-Agent")
         req.setValue("application/x-www-form-urlencoded;charset=UTF-8", forHTTPHeaderField: "Content-Type")
         req.setValue("https://gemini.google.com", forHTTPHeaderField: "Origin")
         req.setValue("https://gemini.google.com/", forHTTPHeaderField: "Referer")
         req.setValue("1", forHTTPHeaderField: "x-same-domain")
+        req.setValue("\"Chromium\";v=\"136\", \"Google Chrome\";v=\"136\", \"Not.A/Brand\";v=\"99\"", forHTTPHeaderField: "sec-ch-ua")
+        req.setValue("?0", forHTTPHeaderField: "sec-ch-ua-mobile")
+        req.setValue("\"macOS\"", forHTTPHeaderField: "sec-ch-ua-platform")
+        req.setValue("same-origin", forHTTPHeaderField: "sec-fetch-site")
+        req.setValue("cors", forHTTPHeaderField: "sec-fetch-mode")
+        req.setValue("empty", forHTTPHeaderField: "sec-fetch-dest")
         req.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
         req.httpBody = formBody.data(using: .utf8)
 
@@ -233,7 +430,7 @@ enum GeminiProtocolClient {
             }
             if http.statusCode == 401 || http.statusCode == 403 || http.url?.host?.lowercased().contains("accounts.google.com") == true {
                 await cache.remove(accountID)
-                return .needsAuth("Gemini 登录态已失效，请重新导入 Cookie。")
+                return .needsAuth("Gemini 登录态已失效，请重新登录或导入 Cookie。")
             }
             if http.statusCode == 429 {
                 return .fallbackWebView("当前账号触发 Gemini 频率/额度上限 (HTTP 429)，请稍后再试或切换另一个账号。")
@@ -246,6 +443,7 @@ enum GeminiProtocolClient {
             var latestCID = cid
             var latestRID = rid
             var latestRCID = rcid
+            var lastEmitAt = Date.distantPast
 
             for try await line in bytes.lines {
                 if Task.isCancelled { break }
@@ -257,7 +455,7 @@ enum GeminiProtocolClient {
                 let parsed = parseFrameLine(trimmed)
                 if parsed.authError {
                     await cache.remove(accountID)
-                    return .needsAuth("Gemini 鉴权错误，请重新导入最新 Cookie。")
+                    return .needsAuth("Gemini 鉴权错误，请重新登录或导入最新 Cookie。")
                 }
                 if parsed.rateLimited {
                     return .fallbackWebView("当前账号触发 Gemini 频率/额度上限，请稍后再试或切换另一个账号。")
@@ -267,11 +465,16 @@ enum GeminiProtocolClient {
                 if let rc = parsed.rcid { latestRCID = rc }
                 if let txt = parsed.text, !txt.isEmpty, txt != latestText {
                     latestText = txt
-                    onProgress(txt)
+                    let now = Date()
+                    if now.timeIntervalSince(lastEmitAt) >= 0.12 {
+                        lastEmitAt = now
+                        onProgress(txt)
+                    }
                 }
             }
 
             if !latestText.isEmpty {
+                onProgress(latestText)
                 let nextThread = formatThreadState(cid: latestCID, rid: latestRID, rcid: latestRCID)
                 return .ok(PlatformProtocolReply(text: latestText, boundThreadID: nextThread))
             }
@@ -359,16 +562,23 @@ enum GeminiProtocolClient {
     }
 
     private static func extractWIZToken(_ key: String, from html: String) -> String? {
-        let pattern = "\"\(key)\":\"([^\"]+)\""
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
-        let range = NSRange(html.startIndex..<html.endIndex, in: html)
-        guard let match = regex.firstMatch(in: html, range: range),
-              match.numberOfRanges > 1,
-              let valueRange = Range(match.range(at: 1), in: html) else {
-            return nil
+        let quotePairs: [(String, String)] = [
+            ("\"\(key)\":\"", "\""),
+            ("\\\"\(key)\\\":\\\"", "\\\""),
+            ("'\(key)':'", "'")
+        ]
+        for (prefix, suffix) in quotePairs {
+            if let startRange = html.range(of: prefix) {
+                let rest = html[startRange.upperBound...]
+                if let endRange = rest.range(of: suffix) {
+                    let val = String(rest[..<endRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !val.isEmpty && val.count < 512 {
+                        return val
+                    }
+                }
+            }
         }
-        let val = String(html[valueRange]).trimmingCharacters(in: .whitespacesAndNewlines)
-        return val.isEmpty ? nil : val
+        return nil
     }
 
     private static func parseThreadState(_ raw: String) -> (String, String, String) {

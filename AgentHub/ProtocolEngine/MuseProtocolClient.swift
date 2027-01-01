@@ -265,7 +265,7 @@ enum MuseProtocolClient {
             return .fallbackWebView("Muse 请求编码失败")
         }
 
-        let streamSID = conn.allocStreamID()
+        let streamSID = await conn.allocStreamID()
         do {
             try await conn.sendRequest(
                 streamID: streamSID,
@@ -288,16 +288,18 @@ enum MuseProtocolClient {
         func emitIfNeeded(force: Bool = false) {
             let trimmed = state.replyText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return }
-            if force || state.replyText.count - lastEmitLen >= 6 || Date().timeIntervalSince(lastEmitAt) >= 0.05 {
+            let now = Date()
+            if force || (now.timeIntervalSince(lastEmitAt) >= 0.12 && state.replyText.count != lastEmitLen) || state.replyText.count - lastEmitLen >= 36 {
                 onProgress(state.replyText)
-                lastEmitAt = Date()
+                lastEmitAt = now
                 lastEmitLen = state.replyText.count
             }
         }
 
         while Date() < hardDeadline && Date() < idleDeadline {
+            if Task.isCancelled { break }
             // 先消费已入队的 JSON 事件行
-            while let line = conn.popQueuedLine() {
+            while let line = await conn.popQueuedLine() {
                 if let terminalError = processEventLine(line, state: &state, emitProgress: {
                     emitIfNeeded(force: false)
                 }) {
@@ -313,7 +315,7 @@ enum MuseProtocolClient {
                 }
             }
 
-            if let err = conn.consumeStreamError(for: streamSID) {
+            if let err = await conn.consumeStreamError(for: streamSID) {
                 let current = state.replyText.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !current.isEmpty {
                     emitIfNeeded(force: true)
@@ -360,10 +362,10 @@ enum MuseProtocolClient {
                         }
                     }
                     if (200...299).contains(status) {
-                        conn.pushStreamBytes(streamID: sid, bytes: body, endBody: endBody)
+                        await conn.pushStreamBytes(streamID: sid, bytes: body, endBody: endBody)
                     } else {
                         let detail = extractMuseErrorDetail(from: body)
-                        conn.recordStreamError(
+                        await conn.recordStreamError(
                             streamID: sid,
                             message: detail.isEmpty ? "HTTP \(status)" : "HTTP \(status): \(detail)"
                         )
@@ -375,7 +377,7 @@ enum MuseProtocolClient {
                             state.settleDeadline = Date().addingTimeInterval(1.2)
                         }
                     }
-                    conn.pushStreamBytes(streamID: sid, bytes: data, endBody: endBody)
+                    await conn.pushStreamBytes(streamID: sid, bytes: data, endBody: endBody)
                 case .reset(let sid, let code, let reason):
                     if sid == 1 || sid == streamSID {
                         let current = state.replyText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -706,6 +708,7 @@ enum MuseProtocolClient {
                     if cleanPath.isEmpty || !cleanPath.hasSuffix("v1/noise") {
                         comps.path = "/v1/noise"
                     }
+                    comps.query = nil
                     if let resolved = comps.url {
                         return resolved
                     }
@@ -1207,9 +1210,15 @@ enum MuseProtocolClient {
         let qStatus = ((usage["quotaStatus"] as? String) ?? (usage["quota_status"] as? String) ?? "").uppercased()
         let tierName = (sub["tier"] as? [String: Any])?["name"] as? String
         let rowLabel = (sub["usageRowLabel"] as? String) ?? (sub["usage_row_label"] as? String)
+        let resetEpoch: Double? = (usage["resetsAt"] as? Double)
+            ?? (usage["resetAt"] as? Double)
+            ?? (usage["resets_at"] as? Double)
+            ?? (usage["resetsAt"] as? Int).map(Double.init)
+            ?? (usage["resetAt"] as? Int).map(Double.init)
+            ?? (usage["resets_at"] as? Int).map(Double.init)
         let resetText = ProtocolDateHelper.formatResetCountdown(
             isoString: (usage["resetsAt"] as? String) ?? (usage["resetAt"] as? String) ?? (usage["resets_at"] as? String)
-        )
+        ) ?? ProtocolDateHelper.formatResetCountdown(epochValue: resetEpoch)
 
         let rawPct: Double? = (usage["percentUsed"] as? Double)
             ?? (usage["percent_used"] as? Double)
@@ -1323,14 +1332,14 @@ enum MuseProtocolClient {
 
 // MARK: - Muse Noise Encrypted Transport Connection
 
-private final class MuseNoiseConnection {
-    enum StreamEvent {
+private actor MuseNoiseConnection {
+    enum StreamEvent: Sendable {
         case response(streamID: UInt64, status: UInt64, body: Data, endBody: Bool)
         case bodyChunk(streamID: UInt64, data: Data, endBody: Bool)
         case reset(streamID: UInt64, code: UInt64, reason: String)
     }
 
-    enum ReadResult {
+    enum ReadResult: Sendable {
         case event(StreamEvent)
         case timeout
         case fatal(String)
@@ -1362,11 +1371,21 @@ private final class MuseNoiseConnection {
         req.setValue(origin, forHTTPHeaderField: "Origin")
         req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
 
-        let ws = APINetworkSession.streaming.webSocketTask(with: req)
-        ws.maximumMessageSize = 8 * 1024 * 1024
-        ws.resume()
+        let session: URLSession
+        let ws: URLSessionWebSocketTask
+        switch await ProtocolWebSocketConnector.connect(
+            request: req,
+            timeoutSeconds: 15,
+            maximumMessageSize: 8 * 1024 * 1024
+        ) {
+        case .open(let openedSession, let openedWS):
+            session = openedSession
+            ws = openedWS
+        case .failed(let reason):
+            return .fallbackWebView("Muse Noise WS 连接失败：\(reason)")
+        }
 
-        let receiver = ProtocolWSReceiver(ws: ws)
+        let receiver = ProtocolWSReceiver(ws: ws, ownedSession: session)
         await receiver.start()
 
         let initiator = NoiseXXInitiator()
@@ -1382,6 +1401,10 @@ private final class MuseNoiseConnection {
         let msg2Deadline = Date().addingTimeInterval(15)
         var msg2Data: Data?
         while Date() < msg2Deadline {
+            if Task.isCancelled {
+                await receiver.close()
+                return .fallbackWebView("已取消发送")
+            }
             let rem = max(0.1, msg2Deadline.timeIntervalSinceNow)
             guard let item = await receiver.next(timeoutSeconds: rem) else {
                 await receiver.close()
@@ -1496,7 +1519,7 @@ private final class MuseNoiseConnection {
 
         let chunkSize = 60_000
         let total = max(1, (serviceReq.count + chunkSize - 1) / chunkSize)
-        let chunkID = UInt64.random(in: 1...UInt64.max)
+        let chunkID = UInt64.random(in: 1...UInt64(1 << 52))
 
         for i in 0..<total {
             let start = i * chunkSize
@@ -1515,8 +1538,10 @@ private final class MuseNoiseConnection {
     }
 
     func readNextEvent(timeoutSeconds: Double) async -> ReadResult {
-        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        let safeTimeout = timeoutSeconds.isFinite ? min(max(timeoutSeconds, 0.05), 300.0) : 15.0
+        let deadline = Date().addingTimeInterval(safeTimeout)
         while Date() < deadline {
+            if Task.isCancelled { return .timeout }
             let rem = max(0.05, deadline.timeIntervalSinceNow)
             guard let item = await receiver.next(timeoutSeconds: rem) else {
                 return .timeout
@@ -1541,14 +1566,26 @@ private final class MuseNoiseConnection {
 
             guard let nf = SimplePbDecoder.decode(plain) else { continue }
             let chunkID = SimplePbDecoder.first(nf, field: 1)?.intValue ?? 0
-            let idx = Int(SimplePbDecoder.first(nf, field: 2)?.intValue ?? 0)
-            let total = Int(SimplePbDecoder.first(nf, field: 3)?.intValue ?? 1)
+            let rawIdx = SimplePbDecoder.first(nf, field: 2)?.intValue ?? 0
+            let rawTotal = SimplePbDecoder.first(nf, field: 3)?.intValue ?? 1
             let part = SimplePbDecoder.first(nf, field: 4)?.bytesValue ?? Data()
+
+            guard let idx = Int(exactly: rawIdx),
+                  let total = Int(exactly: rawTotal),
+                  idx >= 0,
+                  total >= 0,
+                  total <= 2048 else {
+                continue
+            }
 
             let whole: Data
             if total <= 1 {
                 whole = part
             } else {
+                guard idx < total else { continue }
+                if assemblies.count >= 64, assemblies[chunkID] == nil {
+                    assemblies.removeAll()
+                }
                 var bucket = assemblies[chunkID] ?? [:]
                 bucket[idx] = part
                 if bucket.count < total {

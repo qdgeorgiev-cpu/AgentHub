@@ -2,9 +2,6 @@ import Foundation
 import WebKit
 
 enum WebViewConfigFactory {
-    @MainActor
-    private static let sharedProcessPool = WKProcessPool()
-
     static var supportsPerAssistantIsolation: Bool {
         if #available(iOS 17.0, *) {
             return true
@@ -29,12 +26,12 @@ enum WebViewConfigFactory {
         contentRuleList: WKContentRuleList? = nil
     ) -> WKWebViewConfiguration {
         let config = WKWebViewConfiguration()
-        config.processPool = sharedProcessPool
         config.websiteDataStore = dataStore(for: assistant)
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
         config.suppressesIncrementalRendering = false
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
+        config.applicationNameForUserAgent = UserAgentPresets.safariApplicationNameSuffix
 
         let pagePrefs = WKWebpagePreferences()
         pagePrefs.allowsContentJavaScript = true
@@ -43,11 +40,14 @@ enum WebViewConfigFactory {
 
         let controller = WKUserContentController()
         controller.add(broadcastHandler, name: BroadcastInjector.messageHandlerName)
-        if NativeAppShellScript.isEnabled {
-            controller.addUserScript(NativeAppShellScript.makeUserScript())
-        }
-        if let contentRuleList {
-            controller.add(contentRuleList)
+        // Google 登录与 Gemini 页面对注入脚本和内容拦截敏感，跳过额外去壳脚本与追踪拦截以防触发安全风控
+        if assistant.platformKind != .gemini {
+            if NativeAppShellScript.isEnabled {
+                controller.addUserScript(NativeAppShellScript.makeUserScript())
+            }
+            if let contentRuleList {
+                controller.add(contentRuleList)
+            }
         }
         config.userContentController = controller
 

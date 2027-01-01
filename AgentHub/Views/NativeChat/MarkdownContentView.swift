@@ -21,36 +21,45 @@ private enum MarkdownBlock: Identifiable {
 struct MarkdownContentView: View {
     let text: String
     var fontSize: CGFloat = 15
+    var isStreaming: Bool = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(parseBlocks(text)) { block in
-                switch block {
-                case .code(_, let language, let code):
-                    CodeBlockCardView(language: language, code: code)
+        if isStreaming {
+            // 流式输出阶段使用纯文本直出，避免高频重建 ForEach + AttributedString(markdown:) + textSelection 在 iOS 26 上触发渲染崩溃
+            Text(text)
+                .font(.system(size: fontSize))
+                .foregroundStyle(.primary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(parseBlocks(text)) { block in
+                    switch block {
+                    case .code(_, let language, let code):
+                        CodeBlockCardView(language: language, code: code)
 
-                case .heading(_, let level, let headingText):
-                    inlineText(headingText)
-                        .font(.system(size: headingFontSize(level), weight: .bold))
-                        .padding(.top, level == 1 ? 4 : 2)
+                    case .heading(_, let level, let headingText):
+                        inlineText(headingText)
+                            .font(.system(size: headingFontSize(level), weight: .bold))
+                            .padding(.top, level == 1 ? 4 : 2)
 
-                case .listItem(_, let marker, let itemText):
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(marker)
-                            .font(.system(size: fontSize, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                        inlineText(itemText)
+                    case .listItem(_, let marker, let itemText):
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(marker)
+                                .font(.system(size: fontSize, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                            inlineText(itemText)
+                                .font(.system(size: fontSize))
+                        }
+                        .padding(.leading, 4)
+
+                    case .paragraph(_, let paraText):
+                        inlineText(paraText)
                             .font(.system(size: fontSize))
                     }
-                    .padding(.leading, 4)
-
-                case .paragraph(_, let paraText):
-                    inlineText(paraText)
-                        .font(.system(size: fontSize))
                 }
             }
+            .textSelection(.enabled)
         }
-        .textSelection(.enabled)
     }
 
     private func headingFontSize(_ level: Int) -> CGFloat {
@@ -62,6 +71,10 @@ struct MarkdownContentView: View {
     }
 
     private func inlineText(_ raw: String) -> Text {
+        // 超长单段跳过 cmark 行内解析，避免极端 Markdown 嵌套引发性能卡顿或崩溃
+        guard raw.count <= 2_500 else {
+            return Text(raw)
+        }
         let options = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .inlineOnlyPreservingWhitespace
         )

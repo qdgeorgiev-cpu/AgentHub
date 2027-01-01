@@ -26,8 +26,20 @@ enum ProtocolDateHelper {
         guard let targetDate = formatterWithFrac.date(from: raw) ?? formatterBasic.date(from: raw) else {
             return nil
         }
+        return formatResetCountdown(targetDate: targetDate)
+    }
 
-        let diff = Int(targetDate.timeIntervalSinceNow)
+    static func formatResetCountdown(epochValue: Double?) -> String? {
+        guard let raw = epochValue, raw.isFinite, raw > 0 else { return nil }
+        let seconds = raw > 10_000_000_000 ? raw / 1000.0 : raw
+        return formatResetCountdown(targetDate: Date(timeIntervalSince1970: seconds))
+    }
+
+    private static func formatResetCountdown(targetDate: Date) -> String {
+        let rawDiff = targetDate.timeIntervalSinceNow
+        guard rawDiff.isFinite else { return "即将重置" }
+        let clamped = min(max(rawDiff, 0), 365 * 86_400)
+        let diff = Int(clamped)
         if diff <= 60 {
             return "即将重置"
         }
@@ -91,6 +103,119 @@ enum ProtocolURLFormEncoder {
     }
 }
 
+/// 等待 URLSessionWebSocketTask 完成 HTTP 101 升级握手后再返回，避免在连接尚未就绪时并发 send/receive 引发异常
+enum ProtocolWebSocketConnector {
+    enum ConnectResult {
+        case open(URLSession, URLSessionWebSocketTask)
+        case failed(String)
+    }
+
+    private final class OpenDelegate: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Result<Void, Error>, Never>?
+        private var settled = false
+
+        func waitForOpen(timeoutSeconds: Double) async -> Result<Void, Error> {
+            let safeTimeout = timeoutSeconds.isFinite ? min(max(timeoutSeconds, 2.0), 30.0) : 15.0
+            let delayNs = UInt64(safeTimeout * 1_000_000_000)
+            return await withTaskCancellationHandler {
+                await withCheckedContinuation { cont in
+                    lock.lock()
+                    if settled {
+                        lock.unlock()
+                        cont.resume(returning: .failure(URLError(.cannotConnectToHost)))
+                        return
+                    }
+                    continuation = cont
+                    lock.unlock()
+
+                    Task { [weak self] in
+                        try? await Task.sleep(nanoseconds: delayNs)
+                        self?.resolve(.failure(URLError(.timedOut)))
+                    }
+                }
+            } onCancel: {
+                self.resolve(.failure(URLError(.cancelled)))
+            }
+        }
+
+        func resolve(_ result: Result<Void, Error>) {
+            lock.lock()
+            guard !settled else {
+                lock.unlock()
+                return
+            }
+            settled = true
+            let cont = continuation
+            continuation = nil
+            lock.unlock()
+            cont?.resume(returning: result)
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            webSocketTask: URLSessionWebSocketTask,
+            didOpenWithProtocol protocol: String?
+        ) {
+            resolve(.success(()))
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            webSocketTask: URLSessionWebSocketTask,
+            didCloseWith closeCode: URLSessionWebSocketTask.CloseCode,
+            reason: Data?
+        ) {
+            let reasonText = reason.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            let msg = reasonText.isEmpty
+                ? "WebSocket 握手关闭 (code \(closeCode.rawValue))"
+                : "WebSocket 握手关闭 (code \(closeCode.rawValue))：\(reasonText)"
+            resolve(.failure(NSError(domain: "AgentHub.WS", code: closeCode.rawValue, userInfo: [NSLocalizedDescriptionKey: msg])))
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            if let error {
+                resolve(.failure(error))
+            } else if let http = task.response as? HTTPURLResponse, http.statusCode != 101 {
+                let err = NSError(
+                    domain: "AgentHub.WS",
+                    code: http.statusCode,
+                    userInfo: [NSLocalizedDescriptionKey: "WebSocket 升级被拒绝 (HTTP \(http.statusCode))"]
+                )
+                resolve(.failure(err))
+            } else {
+                resolve(.failure(URLError(.networkConnectionLost)))
+            }
+        }
+    }
+
+    static func connect(
+        request: URLRequest,
+        timeoutSeconds: Double = 15,
+        maximumMessageSize: Int = 8 * 1024 * 1024
+    ) async -> ConnectResult {
+        let delegate = OpenDelegate()
+        let session = URLSession(
+            configuration: APINetworkSession.makeWebSocketConfiguration(),
+            delegate: delegate,
+            delegateQueue: nil
+        )
+        let ws = session.webSocketTask(with: request)
+        ws.maximumMessageSize = maximumMessageSize
+        ws.resume()
+
+        let result = await delegate.waitForOpen(timeoutSeconds: timeoutSeconds)
+        switch result {
+        case .success:
+            return .open(session, ws)
+        case .failure(let err):
+            ws.cancel(with: .abnormalClosure, reason: nil)
+            session.invalidateAndCancel()
+            return .failed(err.localizedDescription)
+        }
+    }
+}
+
 /// 供 Cue / Muse 共用的单读取协程 WebSocket 缓冲器（iOS 16+ 安全，支持任意单次读取超时且绝不并发调用 ws.receive()）
 actor ProtocolWSReceiver {
     enum Item: Sendable {
@@ -99,18 +224,23 @@ actor ProtocolWSReceiver {
         case closed(String)
     }
 
+    private static let maxQueueSize = 2048
+
     private let ws: URLSessionWebSocketTask
+    private let ownedSession: URLSession?
     private var readerTask: Task<Void, Never>?
     private var queue: [Item] = []
     private var waiter: (id: UUID, cont: CheckedContinuation<Item?, Never>)?
     private var isClosed = false
+    private var closedReason: String = "WebSocket 连接已关闭"
 
-    init(ws: URLSessionWebSocketTask) {
+    init(ws: URLSessionWebSocketTask, ownedSession: URLSession? = nil) {
         self.ws = ws
+        self.ownedSession = ownedSession
     }
 
     func start() {
-        guard readerTask == nil else { return }
+        guard readerTask == nil, !isClosed else { return }
         let socket = ws
         readerTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -135,10 +265,17 @@ actor ProtocolWSReceiver {
     }
 
     private func enqueue(_ item: Item) {
+        if case .closed(let reason) = item {
+            isClosed = true
+            closedReason = reason
+        }
         if let pending = waiter {
             waiter = nil
             pending.cont.resume(returning: item)
         } else {
+            if queue.count >= Self.maxQueueSize {
+                queue.removeFirst()
+            }
             queue.append(item)
         }
     }
@@ -155,14 +292,34 @@ actor ProtocolWSReceiver {
             return queue.removeFirst()
         }
         if isClosed {
-            return .closed("WebSocket 连接已关闭")
+            return .closed(closedReason)
         }
+        let safeTimeout = timeoutSeconds.isFinite ? min(max(timeoutSeconds, 0.05), 300.0) : 15.0
+        let delayNs = UInt64(safeTimeout * 1_000_000_000)
         let waiterID = UUID()
-        return await withCheckedContinuation { cont in
-            self.waiter = (waiterID, cont)
-            let delayNs = UInt64(max(timeoutSeconds, 0.05) * 1_000_000_000)
+
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                if !queue.isEmpty {
+                    cont.resume(returning: queue.removeFirst())
+                    return
+                }
+                if isClosed {
+                    cont.resume(returning: .closed(closedReason))
+                    return
+                }
+                if let previous = self.waiter {
+                    self.waiter = nil
+                    previous.cont.resume(returning: nil)
+                }
+                self.waiter = (waiterID, cont)
+                Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: delayNs)
+                    await self?.expireWaiter(id: waiterID)
+                }
+            }
+        } onCancel: {
             Task { [weak self] in
-                try? await Task.sleep(nanoseconds: delayNs)
                 await self?.expireWaiter(id: waiterID)
             }
         }
@@ -173,6 +330,7 @@ actor ProtocolWSReceiver {
         readerTask?.cancel()
         readerTask = nil
         ws.cancel(with: .normalClosure, reason: nil)
+        ownedSession?.invalidateAndCancel()
         if let pending = waiter {
             waiter = nil
             pending.cont.resume(returning: nil)

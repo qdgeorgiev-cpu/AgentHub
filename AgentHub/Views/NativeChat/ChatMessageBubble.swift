@@ -117,7 +117,10 @@ struct ChatMessageBubble: View {
                             .font(.subheadline)
                             .foregroundStyle(.red)
                     } else {
-                        MarkdownContentView(text: message.content)
+                        MarkdownContentView(
+                            text: message.content,
+                            isStreaming: isStreaming && isLatestAssistant
+                        )
                     }
 
                     if !isStreaming || !isLatestAssistant {
