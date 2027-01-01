@@ -79,17 +79,18 @@ final class WebViewPool: NSObject, ObservableObject {
         }
     }
 
-    /// 延迟在后台预热前 2 个常用网页 AI（优先 Gemini Agent / Hey Momo / Hark），切换时实现 0 延迟秒开
+    /// 延迟在后台预热前 2 个使用网页模式的常用账号（原生协议账号无需预热 WebView，更省内存）
     func prewarmTopAssistants(_ assistants: [AIAssistant], excluding activeID: UUID?) async {
         guard Self.isBackgroundPrewarmEnabled else { return }
         try? await Task.sleep(nanoseconds: 1_200_000_000)
 
-        let readyWebs = assistants.filter { $0.mode == .web && !$0.needsSetup && $0.id != activeID }
-        // 优先预热 Gemini Agent 与 Hey Momo，再补足其他常用助手，最多预热 2 个以控制内存
+        let readyWebs = assistants.filter {
+            $0.mode == .web && !$0.needsSetup && $0.preferredDisplayMode == .web && $0.id != activeID
+        }
         let prioritized = readyWebs.sorted { a, b in
-            let priorityNames = ["Hey Momo", "Gemini Agent", "Hark", "Muse"]
-            let idxA = priorityNames.firstIndex(of: a.name) ?? 99
-            let idxB = priorityNames.firstIndex(of: b.name) ?? 99
+            let order: [PlatformProtocolKind] = [.muse, .pickle, .gemini, .hark, .cue, .custom]
+            let idxA = order.firstIndex(of: a.platformKind) ?? 99
+            let idxB = order.firstIndex(of: b.platformKind) ?? 99
             return idxA < idxB
         }
 

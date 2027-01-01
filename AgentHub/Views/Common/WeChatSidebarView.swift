@@ -30,6 +30,16 @@ struct WeChatSidebarView: View {
     let onEditAPIProfile: (APIProfile) -> Void
 
     @State private var searchText: String = ""
+    @State private var cookieImportTarget: AIAssistant?
+
+    private var groupedPlatformSections: [(platform: PlatformProtocolKind, accounts: [AIAssistant])] {
+        let order: [PlatformProtocolKind] = [.gemini, .hark, .cue, .muse, .pickle, .custom]
+        let list = filteredAssistants
+        return order.compactMap { kind in
+            let matches = list.filter { $0.platformKind == kind }
+            return matches.isEmpty ? nil : (kind, matches)
+        }
+    }
 
     var body: some View {
         Group {
@@ -43,19 +53,22 @@ struct WeChatSidebarView: View {
         .overlay(alignment: .trailing) {
             Divider()
         }
+        .sheet(item: $cookieImportTarget) { target in
+            CookieImportSheet(assistant: target, hubVM: hubVM)
+        }
     }
 
-    // MARK: - Expanded WeChat Desktop Sidebar (~236pt)
+    // MARK: - Expanded WeChat Desktop Sidebar (~242pt, Grouped by Platform → Multi-Accounts)
 
     private var expandedSidebar: some View {
         VStack(spacing: 0) {
-            // 顶部：搜索栏 + 添加按钮 + 收起按钮（微信桌面端风格）
+            // 顶部：搜索栏 + 刷新全部额度 + 添加按钮 + 收起按钮
             HStack(spacing: 6) {
                 HStack(spacing: 5) {
                     Image(systemName: "magnifyingglass")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    TextField("搜索 AI...", text: $searchText)
+                    TextField("搜索平台/账号...", text: $searchText)
                         .font(.caption)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -73,6 +86,18 @@ struct WeChatSidebarView: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 6)
                 .background(RoundedRectangle(cornerRadius: 8).fill(Color(.tertiarySystemBackground)))
+
+                Button {
+                    Task { await hubVM.refreshAllQuotas() }
+                } label: {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Color(.tertiarySystemBackground)))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("刷新全部账号额度")
 
                 addAIMenuButton(compact: false)
 
@@ -96,34 +121,42 @@ struct WeChatSidebarView: View {
 
             Divider()
 
-            // 中部：全部 AI 会话列表（支持同时多开）
+            // 中部：平台 → 多账号分组列表 + 实时额度条
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
-                    if !filteredAssistants.isEmpty {
-                        sectionHeader(
-                            title: "网页 AI",
-                            badge: "在线 \(webViewPool.loadedHubAssistantIDs.count)"
-                        )
-
-                        ForEach(filteredAssistants) { assistant in
-                            expandedWebRow(assistant)
+                    ForEach(groupedPlatformSections, id: \.platform) { section in
+                        platformSectionHeader(section.platform, count: section.accounts.count)
+                        ForEach(section.accounts) { account in
+                            expandedAccountRow(account)
                         }
                     }
 
                     if !filteredProfiles.isEmpty {
-                        sectionHeader(
-                            title: "原生 API",
-                            badge: "\(filteredProfiles.count) 个"
-                        )
-                        .padding(.top, 6)
+                        HStack {
+                            Text("自定义 API Key")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button {
+                                onAddAPIProfile()
+                            } label: {
+                                Image(systemName: "plus")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.top, 10)
+                        .padding(.bottom, 2)
 
                         ForEach(filteredProfiles) { profile in
                             expandedAPIRow(profile)
                         }
                     }
 
-                    if filteredAssistants.isEmpty && filteredProfiles.isEmpty {
-                        Text("未找到匹配的 AI")
+                    if groupedPlatformSections.isEmpty && filteredProfiles.isEmpty {
+                        Text("未找到匹配的账号")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity)
@@ -140,12 +173,12 @@ struct WeChatSidebarView: View {
             VStack(spacing: 6) {
                 if webViewPool.loadedHubAssistantIDs.count > 1 {
                     HStack {
-                        Label("已多开 \(webViewPool.loadedHubAssistantIDs.count) 个网页 AI", systemImage: "bolt.horizontal.circle.fill")
+                        Label("后台网页进程 \(webViewPool.loadedHubAssistantIDs.count) 个", systemImage: "bolt.horizontal.circle.fill")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                         Spacer()
-                        Button("释放后台") {
+                        Button("释放") {
                             hubVM.releaseBackgroundTabs()
                         }
                         .font(.caption2.weight(.semibold))
@@ -184,7 +217,6 @@ struct WeChatSidebarView: View {
 
     private var compactSidebar: some View {
         VStack(spacing: 0) {
-            // 顶部：展开完整微信侧栏 + 添加 AI
             VStack(spacing: 8) {
                 Button {
                     onToggleExpand()
@@ -197,7 +229,7 @@ struct WeChatSidebarView: View {
                         .background(RoundedRectangle(cornerRadius: 8).fill(Color(.tertiarySystemBackground)))
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("展开完整 AI 列表")
+                .accessibilityLabel("展开完整平台多账号列表")
 
                 addAIMenuButton(compact: true)
             }
@@ -205,11 +237,10 @@ struct WeChatSidebarView: View {
 
             Divider()
 
-            // 中部：精简版微信头像 + AI 名称列（左侧点哪款，右侧秒切聊天）
             ScrollView(showsIndicators: false) {
                 LazyVStack(spacing: 6) {
                     ForEach(hubVM.assistants) { assistant in
-                        compactWebRow(assistant)
+                        compactAccountRow(assistant)
                     }
 
                     if !chatVM.profiles.isEmpty {
@@ -228,7 +259,6 @@ struct WeChatSidebarView: View {
 
             Divider()
 
-            // 底部：分屏对比 + 设置
             VStack(spacing: 6) {
                 compactFooterButton(
                     title: "分屏",
@@ -253,59 +283,113 @@ struct WeChatSidebarView: View {
         }
     }
 
-    // MARK: - Expanded Rows
+    // MARK: - Platform Section Header (with 1-tap + New Account)
 
-    private func expandedWebRow(_ assistant: AIAssistant) -> some View {
+    private func platformSectionHeader(_ platform: PlatformProtocolKind, count: Int) -> some View {
+        HStack(spacing: 4) {
+            Text(platform.displayName)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Text("(\(count))")
+                .font(.system(size: 10))
+                .foregroundStyle(.tertiary)
+            Spacer()
+            Button {
+                let created = hubVM.addAccount(for: platform)
+                selection = .webAssistant(created.id)
+                if !isWideScreen { onToggleExpand() }
+            } label: {
+                HStack(spacing: 2) {
+                    Image(systemName: "plus")
+                    Text("加号")
+                }
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(Color(hex: platform.defaultAccentHex))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(Color(hex: platform.defaultAccentHex).opacity(0.12)))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 8)
+        .padding(.top, 8)
+        .padding(.bottom, 2)
+    }
+
+    // MARK: - Expanded Account Row (with Real-Time Quota Bar)
+
+    private func expandedAccountRow(_ assistant: AIAssistant) -> some View {
         let isSelected = selection == .webAssistant(assistant.id)
-        let isLoaded = webViewPool.loadedHubAssistantIDs.contains(assistant.id)
-        let pageState = webViewPool.state(for: assistant.id, scope: .hub)
-        let subtitle: String = {
-            if !assistant.quotaMemo.isEmpty {
-                return assistant.quotaMemo
-            }
-            if assistant.mode == .urlScheme {
-                return assistant.needsSetup ? "点击配置 App Scheme" : assistant.urlSchemeString
-            }
-            if assistant.needsSetup {
-                return "点击配置入口网址"
-            }
-            if !pageState.pageTitle.isEmpty {
-                return pageState.pageTitle
-            }
-            return assistant.resolvedWebURL?.host ?? assistant.urlString
-        }()
+        let isLoadedWeb = webViewPool.loadedHubAssistantIDs.contains(assistant.id)
+        let isOnline = (assistant.quotaSnapshot?.isLoggedIn == true) || isLoadedWeb
+        let modeBadge = (assistant.platformKind.supportsNativeChat && assistant.preferredDisplayMode == .native) ? "原生" : "网页"
 
         return Button {
             selectWebAssistant(assistant)
             if !isWideScreen { onToggleExpand() }
         } label: {
-            HStack(spacing: 10) {
-                avatarView(
-                    symbol: assistant.symbolName,
-                    accentHex: assistant.accentHex,
-                    isOnline: isLoaded && assistant.mode == .web,
-                    size: 38
-                )
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 9) {
+                    avatarView(
+                        symbol: assistant.symbolName,
+                        accentHex: assistant.accentHex,
+                        isOnline: isOnline,
+                        size: 36
+                    )
 
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 4) {
-                        Text(assistant.name)
-                            .font(.subheadline.weight(isSelected ? .semibold : .medium))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        Spacer(minLength: 2)
-                        Text(assistant.mode == .web ? "Web" : "App")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
-                            .background(Capsule().fill(Color(.tertiarySystemFill)))
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 4) {
+                            Text(assistant.name)
+                                .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Spacer(minLength: 2)
+                            Text(modeBadge)
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(modeBadge == "原生" ? Color(hex: assistant.accentHex) : Color.secondary)
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(
+                                    Capsule().fill(
+                                        modeBadge == "原生"
+                                        ? Color(hex: assistant.accentHex).opacity(0.14)
+                                        : Color(.tertiarySystemFill)
+                                    )
+                                )
+                        }
+
+                        if let snap = assistant.quotaSnapshot {
+                            HStack(spacing: 4) {
+                                Text(snap.summaryText)
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(snap.isLoggedIn ? Color.green : Color.orange)
+                                    .lineLimit(1)
+                                if let reset = snap.primarySubtext, snap.isLoggedIn {
+                                    Text("· \(reset)")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                        } else if !assistant.quotaMemo.isEmpty {
+                            Text(assistant.quotaMemo)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        } else {
+                            Text(assistant.resolvedWebURL?.host ?? assistant.urlString)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                     }
+                }
 
-                    Text(subtitle)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                // 紧凑额度进度条
+                if let used = assistant.quotaSnapshot?.primaryUsedPercent {
+                    ProgressView(value: Double(used), total: 100)
+                        .tint(used >= 90 ? Color.red : Color(hex: assistant.accentHex))
+                        .scaleEffect(x: 1, y: 0.7, anchor: .center)
                 }
             }
             .padding(.horizontal, 8)
@@ -318,7 +402,7 @@ struct WeChatSidebarView: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
-            webContextMenu(for: assistant, isLoaded: isLoaded)
+            accountContextMenu(for: assistant, isLoadedWeb: isLoadedWeb)
         }
     }
 
@@ -331,12 +415,12 @@ struct WeChatSidebarView: View {
             selectAPIProfile(profile)
             if !isWideScreen { onToggleExpand() }
         } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: 9) {
                 avatarView(
                     symbol: profile.provider.symbolName,
                     accentHex: profile.accentHex,
                     isOnline: hasKey,
-                    size: 38
+                    size: 36
                 )
 
                 VStack(alignment: .leading, spacing: 2) {
@@ -374,30 +458,42 @@ struct WeChatSidebarView: View {
         }
     }
 
-    // MARK: - Compact Rows
+    // MARK: - Compact Portrait Rows
 
-    private func compactWebRow(_ assistant: AIAssistant) -> some View {
+    private func compactAccountRow(_ assistant: AIAssistant) -> some View {
         let isSelected = selection == .webAssistant(assistant.id)
-        let isLoaded = webViewPool.loadedHubAssistantIDs.contains(assistant.id)
+        let isLoadedWeb = webViewPool.loadedHubAssistantIDs.contains(assistant.id)
+        let isOnline = (assistant.quotaSnapshot?.isLoggedIn == true) || isLoadedWeb
 
         return Button {
             selectWebAssistant(assistant)
         } label: {
-            VStack(spacing: 3) {
+            VStack(spacing: 2) {
                 avatarView(
                     symbol: assistant.symbolName,
                     accentHex: assistant.accentHex,
-                    isOnline: isLoaded && assistant.mode == .web,
+                    isOnline: isOnline,
                     size: 36
                 )
-                Text(assistant.name)
-                    .font(.system(size: 10.5, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(isSelected ? Color.accentColor : .primary)
+                Text(assistant.name.replacingOccurrences(of: " · 主号", with: ""))
+                    .font(.system(size: 10, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .minimumScaleFactor(0.75)
+
+                if let rem = assistant.quotaSnapshot?.remainingPercent {
+                    Text("\(rem)%")
+                        .font(.system(size: 8.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(rem <= 10 ? Color.red : Color.green)
+                } else if let badge = assistant.compactQuotaBadge, badge != "未登录" {
+                    Text(badge)
+                        .font(.system(size: 8.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 6)
+            .padding(.vertical, 5)
             .padding(.horizontal, 3)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -414,7 +510,7 @@ struct WeChatSidebarView: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
-            webContextMenu(for: assistant, isLoaded: isLoaded)
+            accountContextMenu(for: assistant, isLoadedWeb: isLoadedWeb)
         }
     }
 
@@ -433,10 +529,10 @@ struct WeChatSidebarView: View {
                     size: 36
                 )
                 Text(profile.name)
-                    .font(.system(size: 10.5, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(isSelected ? Color.accentColor : .primary)
+                    .font(.system(size: 10, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .minimumScaleFactor(0.75)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 6)
@@ -485,49 +581,45 @@ struct WeChatSidebarView: View {
         }
     }
 
-    private func sectionHeader(title: String, badge: String) -> some View {
-        HStack {
-            Text(title)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
-            Spacer()
-            Text(badge)
-                .font(.system(size: 10))
-                .foregroundStyle(.tertiary)
-        }
-        .padding(.horizontal, 8)
-        .padding(.top, 4)
-        .padding(.bottom, 2)
-    }
-
     private func addAIMenuButton(compact: Bool) -> some View {
         Menu {
-            Button {
-                onAddWebAssistant()
-            } label: {
-                Label("添加网页 AI 助手", systemImage: "globe")
-            }
-
-            Button {
-                onAddAPIProfile()
-            } label: {
-                Label("添加原生 API 模型", systemImage: "key.fill")
+            Section("一键新增独立多开账号") {
+                ForEach([PlatformProtocolKind.gemini, .hark, .cue, .muse, .pickle]) { kind in
+                    Button {
+                        let created = hubVM.addAccount(for: kind)
+                        selection = .webAssistant(created.id)
+                    } label: {
+                        Label("新增 \(kind.displayName) 账号", systemImage: kind.defaultSymbol)
+                    }
+                }
             }
 
             Divider()
 
             Button {
-                onManageAssistants()
+                onAddWebAssistant()
             } label: {
-                Label("管理与排序助手", systemImage: "slider.horizontal.3")
+                Label("添加自定义网页 AI", systemImage: "globe")
             }
 
-            if webViewPool.loadedHubAssistantIDs.count > 1 {
-                Button {
-                    hubVM.releaseBackgroundTabs()
-                } label: {
-                    Label("释放后台多开内存", systemImage: "memorychip")
-                }
+            Button {
+                onAddAPIProfile()
+            } label: {
+                Label("添加原生 API Key 模型", systemImage: "key.fill")
+            }
+
+            Divider()
+
+            Button {
+                Task { await hubVM.refreshAllQuotas() }
+            } label: {
+                Label("刷新全部账号实时额度", systemImage: "arrow.triangle.2.circlepath")
+            }
+
+            Button {
+                onManageAssistants()
+            } label: {
+                Label("管理与排序账号", systemImage: "slider.horizontal.3")
             }
         } label: {
             if compact {
@@ -561,7 +653,7 @@ struct WeChatSidebarView: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 8)
-            .foregroundStyle(isActive ? .white : .primary)
+            .foregroundStyle(isActive ? Color.white : Color.primary)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(isActive ? Color.accentColor : Color(.tertiarySystemBackground))
@@ -585,7 +677,7 @@ struct WeChatSidebarView: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 6)
-            .foregroundStyle(isActive ? .white : .secondary)
+            .foregroundStyle(isActive ? Color.white : Color.secondary)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(isActive ? Color.accentColor : Color.clear)
@@ -595,43 +687,46 @@ struct WeChatSidebarView: View {
     }
 
     @ViewBuilder
-    private func webContextMenu(for assistant: AIAssistant, isLoaded: Bool) -> some View {
+    private func accountContextMenu(for assistant: AIAssistant, isLoadedWeb: Bool) -> some View {
+        if assistant.platformKind.supportsNativeQuota {
+            Button {
+                Task { await hubVM.syncWebViewCookiesAndRefreshQuota(for: assistant) }
+            } label: {
+                Label("刷新实时额度", systemImage: "arrow.triangle.2.circlepath")
+            }
+        }
+
+        Button {
+            cookieImportTarget = assistant
+        } label: {
+            Label("粘贴导入 Cookie 登录", systemImage: "key.fill")
+        }
+
         Button {
             let clone = hubVM.duplicateAssistant(assistant)
             selection = .webAssistant(clone.id)
         } label: {
-            Label("复制多开一个窗口", systemImage: "plus.square.on.square")
+            Label("同平台再多开一个新号", systemImage: "plus.square.on.square")
         }
 
         Button {
             onEditWebAssistant(assistant)
         } label: {
-            Label("编辑助手设置", systemImage: "pencil")
+            Label("编辑账号设置", systemImage: "pencil")
         }
 
-        if assistant.mode == .web {
+        if isLoadedWeb {
             Button {
-                hubVM.toggleUserAgent(for: assistant)
+                hubVM.releaseSingleTab(id: assistant.id)
             } label: {
-                Label(
-                    assistant.userAgentMode == .mobileSafari ? "切换桌面版 UA" : "切换移动版 UA",
-                    systemImage: "desktopcomputer"
-                )
+                Label("关闭后台网页进程", systemImage: "xmark.circle")
             }
+        }
 
-            if isLoaded {
-                Button {
-                    hubVM.releaseSingleTab(id: assistant.id)
-                } label: {
-                    Label("关闭此后台多开进程", systemImage: "xmark.circle")
-                }
-            }
-
-            Button(role: .destructive) {
-                Task { await hubVM.clearCache(for: assistant) }
-            } label: {
-                Label("清除 Cookie 与缓存", systemImage: "trash")
-            }
+        Button(role: .destructive) {
+            Task { await hubVM.clearCache(for: assistant) }
+        } label: {
+            Label("退出登录并清缓存", systemImage: "trash")
         }
     }
 
@@ -651,8 +746,6 @@ struct WeChatSidebarView: View {
         }
     }
 
-    // MARK: - Selection & Filtering
-
     private func selectWebAssistant(_ assistant: AIAssistant) {
         hubVM.selectAssistant(assistant)
         selection = .webAssistant(assistant.id)
@@ -669,7 +762,9 @@ struct WeChatSidebarView: View {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return hubVM.assistants }
         return hubVM.assistants.filter {
-            $0.name.lowercased().contains(q) || $0.urlString.lowercased().contains(q)
+            $0.name.lowercased().contains(q)
+                || $0.platformKind.displayName.lowercased().contains(q)
+                || ($0.quotaSnapshot?.email?.lowercased().contains(q) ?? false)
         }
     }
 

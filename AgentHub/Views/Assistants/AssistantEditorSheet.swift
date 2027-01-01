@@ -28,8 +28,31 @@ struct AssistantEditorSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("基本信息") {
-                    TextField("助手名称（如 Hark / Cue / ChatGPT）", text: $draft.name)
+                Section("账号与所属平台") {
+                    TextField("账号名称（如 Hark · 大号 / Gemini · 账号 2）", text: $draft.name)
+
+                    Picker("所属平台协议", selection: $draft.platformKind) {
+                        ForEach(PlatformProtocolKind.allCases) { kind in
+                            Text(kind.displayName).tag(kind)
+                        }
+                    }
+                    .onChange(of: draft.platformKind) { newKind in
+                        if isNew {
+                            draft.urlString = newKind.defaultWebURL
+                            draft.symbolName = newKind.defaultSymbol
+                            draft.accentHex = newKind.defaultAccentHex
+                            draft.preferredDisplayMode = newKind.supportsNativeChat ? .native : .web
+                        }
+                    }
+
+                    if draft.platformKind.supportsNativeChat {
+                        Picker("默认对话视图", selection: $draft.preferredDisplayMode) {
+                            ForEach(AccountChatDisplayMode.allCases) { dm in
+                                Text(dm.displayName).tag(dm)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                    }
 
                     Picker("运行模式", selection: $draft.mode) {
                         ForEach(AssistantMode.allCases) { mode in
@@ -39,7 +62,7 @@ struct AssistantEditorSheet: View {
                     .pickerStyle(.segmented)
 
                     if draft.mode == .web {
-                        TextField("Web 入口 URL（如 https://www.hark.com）", text: $draft.urlString)
+                        TextField("Web 入口 URL（如 https://app.hark.com）", text: $draft.urlString)
                             .keyboardType(.URL)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()

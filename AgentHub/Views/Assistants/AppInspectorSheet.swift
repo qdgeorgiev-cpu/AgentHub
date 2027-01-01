@@ -8,6 +8,7 @@ struct AppInspectorSheet: View {
     @ObservedObject var webViewPool: WebViewPool
     @Binding var isImmersiveMode: Bool
     let onOpenFullEditor: () -> Void
+    var onImportCookie: (() -> Void)? = nil
 
     @State private var snapshot: PageInspectionSnapshot?
     @State private var isScanning: Bool = false
@@ -21,13 +22,15 @@ struct AppInspectorSheet: View {
         hubVM: AssistantHubViewModel,
         webViewPool: WebViewPool,
         isImmersiveMode: Binding<Bool>,
-        onOpenFullEditor: @escaping () -> Void
+        onOpenFullEditor: @escaping () -> Void,
+        onImportCookie: (() -> Void)? = nil
     ) {
         self.assistant = assistant
         self.hubVM = hubVM
         self.webViewPool = webViewPool
         self._isImmersiveMode = isImmersiveMode
         self.onOpenFullEditor = onOpenFullEditor
+        self.onImportCookie = onImportCookie
         self._zoomValue = State(initialValue: assistant.pageZoom)
         self._settingsURLInput = State(initialValue: assistant.settingsURLString)
         self._quotaURLInput = State(initialValue: assistant.quotaURLString)
@@ -38,13 +41,127 @@ struct AppInspectorSheet: View {
         hubVM.assistants.first(where: { $0.id == assistant.id }) ?? assistant
     }
 
+    private var isRefreshingQuota: Bool {
+        hubVM.refreshingQuotaIDs.contains(assistant.id)
+    }
+
     var body: some View {
         NavigationStack {
             Form {
-                // 1. 一键展开完整网页设置与额度（解决手机竖屏页面折叠隐藏选项/额度栏的问题）
+                // 1. 原生协议实时账号与精确额度（Hark / Cue / Muse / Gemini）
+                if latestAssistant.platformKind.supportsNativeQuota {
+                    Section {
+                        if let snap = latestAssistant.quotaSnapshot {
+                            HStack {
+                                Label(
+                                    snap.isLoggedIn ? "登录状态：在线" : "登录状态：未登录",
+                                    systemImage: snap.isLoggedIn ? "checkmark.seal.fill" : "exclamationmark.triangle.fill"
+                                )
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(snap.isLoggedIn ? Color.green : Color.orange)
+                                Spacer()
+                                Text(snap.updatedAt, style: .relative)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            if let email = snap.email, !email.isEmpty {
+                                LabeledContent("账号邮箱", value: email)
+                            } else if let displayName = snap.displayName, !displayName.isEmpty {
+                                LabeledContent("账号昵称", value: displayName)
+                            }
+
+                            if let pLabel = snap.primaryLabel, let pVal = snap.primaryValue {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack {
+                                        Text(pLabel)
+                                            .font(.subheadline.weight(.medium))
+                                        Spacer()
+                                        Text(pVal)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(Color(hex: latestAssistant.accentHex))
+                                    }
+                                    if let used = snap.primaryUsedPercent {
+                                        ProgressView(value: Double(used), total: 100)
+                                            .tint(used >= 90 ? Color.red : Color(hex: latestAssistant.accentHex))
+                                    }
+                                    if let sub = snap.primarySubtext, !sub.isEmpty {
+                                        Text(sub)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                .padding(.vertical, 2)
+                            }
+
+                            if let sLabel = snap.secondaryLabel, let sVal = snap.secondaryValue {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack {
+                                        Text(sLabel)
+                                            .font(.subheadline.weight(.medium))
+                                        Spacer()
+                                        Text(sVal)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    if let used = snap.secondaryUsedPercent {
+                                        ProgressView(value: Double(used), total: 100)
+                                            .tint(used >= 90 ? Color.red : Color.secondary)
+                                    }
+                                    if let sub = snap.secondarySubtext, !sub.isEmpty {
+                                        Text(sub)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                .padding(.vertical, 2)
+                            }
+
+                            if let note = snap.statusNote, !note.isEmpty {
+                                Text(note)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } else {
+                            Text("尚未拉取该账号的原生实时额度，点击下方按钮立即同步。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Button {
+                            Task {
+                                await hubVM.syncWebViewCookiesAndRefreshQuota(for: latestAssistant)
+                            }
+                        } label: {
+                            HStack {
+                                if isRefreshingQuota {
+                                    ProgressView().controlSize(.small)
+                                    Text("正在拉取实时额度...")
+                                } else {
+                                    Label("立即同步登录态并刷新实时额度", systemImage: "arrow.triangle.2.circlepath")
+                                }
+                            }
+                        }
+                        .disabled(isRefreshingQuota)
+
+                        if let onImportCookie {
+                            Button {
+                                dismiss()
+                                onImportCookie()
+                            } label: {
+                                Label("粘贴导入 Cookie / Token 登录", systemImage: "key.fill")
+                            }
+                        }
+                    } header: {
+                        Text("\(latestAssistant.platformKind.displayName) · 实时原生额度")
+                    }
+                }
+
+                // 2. 完整网页视图与缩放
                 Section {
                     Button {
                         var updated = latestAssistant
+                        updated.preferredDisplayMode = .web
                         updated.userAgentMode = .desktopSafari
                         updated.pageZoom = 0.78
                         zoomValue = 0.78
@@ -103,75 +220,15 @@ struct AppInspectorSheet: View {
                     }
                     .padding(.vertical, 2)
                 } header: {
-                    Text("完整选项与视图缩放")
-                } footer: {
-                    Text("若某个 AI 网页在手机端折叠了设置菜单或 Token 额度显示，点击「全屏桌面视图」或调小缩放比例即可完整查看所有选项。")
+                    Text("完整网页设置与缩放")
                 }
 
-                // 2. 当前网页自动扫描出的额度 / 套餐片段
-                Section {
-                    if isScanning {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text("正在扫描当前页面中的额度与设置入口...")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    } else if let highlights = snapshot?.quotaHighlights, !highlights.isEmpty {
-                        ForEach(highlights, id: \.self) { line in
-                            HStack(alignment: .top, spacing: 8) {
-                                Image(systemName: "speedometer")
-                                    .font(.caption)
-                                    .foregroundStyle(Color(hex: latestAssistant.accentHex))
-                                    .padding(.top, 2)
-                                Text(line)
-                                    .font(.footnote)
-                                    .textSelection(.enabled)
-                                Spacer()
-                                Button("设为备注") {
-                                    quotaMemoInput = line
-                                    saveQuickLinksAndMemo()
-                                    HapticFeedback.light()
-                                }
-                                .font(.caption2)
-                                .buttonStyle(.bordered)
-                            }
-                        }
-                    } else {
-                        Text("当前页面未直接显示额度数字（可能正处于主聊天页，可在下方点击网页内「设置/账户/额度」入口进入后再点右上角刷新扫描）。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    HStack {
-                        TextField("自定义额度备注（显示在左侧列表）", text: $quotaMemoInput)
-                            .font(.footnote)
-                        if !quotaMemoInput.isEmpty {
-                            Button("保存") {
-                                saveQuickLinksAndMemo()
-                                HapticFeedback.success()
-                            }
-                            .font(.caption.weight(.semibold))
-                        }
-                    }
-                } header: {
-                    HStack {
-                        Text("当前页面额度与套餐探测")
-                        Spacer()
-                        Button {
-                            Task { await scanPage() }
-                        } label: {
-                            Label("刷新扫描", systemImage: "arrow.clockwise")
-                                .font(.caption)
-                        }
-                    }
-                }
-
-                // 3. 网页内自动发现的设置 / 额度快捷入口
+                // 3. 网页内自动发现的设置与额度入口
                 if let actions = snapshot?.discoveredActions, !actions.isEmpty {
                     Section("当前网页内发现的设置与额度入口") {
                         ForEach(actions) { action in
                             Button {
+                                hubVM.setDisplayMode(.web, for: latestAssistant)
                                 Task {
                                     _ = await webViewPool.triggerDiscoveredAction(action, for: latestAssistant)
                                     dismiss()
@@ -182,18 +239,10 @@ struct AppInspectorSheet: View {
                                         .font(.caption)
                                         .foregroundStyle(action.category == "quota" ? .orange : Color.accentColor)
                                         .frame(width: 20)
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(action.label)
-                                            .font(.subheadline)
-                                            .foregroundStyle(.primary)
-                                            .lineLimit(1)
-                                        if !action.href.isEmpty {
-                                            Text(action.href)
-                                                .font(.caption2)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
-                                        }
-                                    }
+                                    Text(action.label)
+                                        .font(.subheadline)
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
                                     Spacer()
                                     Image(systemName: "arrow.up.right")
                                         .font(.caption2)
@@ -204,8 +253,8 @@ struct AppInspectorSheet: View {
                     }
                 }
 
-                // 4. 直达该 App 设置页 / 额度页（支持一键收藏当前网页）
-                Section {
+                // 4. 快捷书签与手动备注
+                Section("快捷书签与自定义备注") {
                     if let url = URL(string: settingsURLInput), !settingsURLInput.isEmpty {
                         Button {
                             hubVM.openURL(url, for: latestAssistant)
@@ -224,71 +273,26 @@ struct AppInspectorSheet: View {
                         }
                     }
 
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("设置页快捷 URL")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        HStack {
-                            TextField("https://...", text: $settingsURLInput)
-                                .font(.system(.caption, design: .monospaced))
-                                .keyboardType(.URL)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                            Button("存当前页") {
-                                if let current = snapshot?.currentURL, !current.isEmpty {
-                                    settingsURLInput = current
-                                    saveQuickLinksAndMemo()
-                                    HapticFeedback.light()
-                                }
-                            }
-                            .font(.caption2)
-                            .buttonStyle(.bordered)
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("额度 / Token 快捷 URL")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        HStack {
-                            TextField("https://...", text: $quotaURLInput)
-                                .font(.system(.caption, design: .monospaced))
-                                .keyboardType(.URL)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                            Button("存当前页") {
-                                if let current = snapshot?.currentURL, !current.isEmpty {
-                                    quotaURLInput = current
-                                    saveQuickLinksAndMemo()
-                                    HapticFeedback.light()
-                                }
-                            }
-                            .font(.caption2)
-                            .buttonStyle(.bordered)
-                        }
-                    }
-                } header: {
-                    Text("设置与额度页快捷书签")
-                } footer: {
-                    Text("在网页内打开该 App 的「设置」或「Token 额度」页面后，点「存当前页」即可下次一键直达。")
+                    TextField("自定义额度备注（可选）", text: $quotaMemoInput)
+                        .font(.footnote)
                 }
 
-                // 5. 该助手的 AgentHub 全部选项摘要
-                Section("AgentHub 窗口全部选项") {
-                    LabeledContent("当前 UA", value: latestAssistant.userAgentMode.displayName)
+                // 5. 高级选项
+                Section("账号全部高级选项") {
+                    LabeledContent("所属平台", value: latestAssistant.platformKind.displayName)
+                    LabeledContent("当前模式", value: latestAssistant.preferredDisplayMode.displayName)
                     LabeledContent("独立数据隔离", value: latestAssistant.useIsolatedDataStore ? "已开启 (iOS 17+)" : "共享登录态")
-                    LabeledContent("广播输入框选择器", value: latestAssistant.customInputSelector.isEmpty ? "自动智能探测" : latestAssistant.customInputSelector)
 
                     Button {
                         saveQuickLinksAndMemo()
                         dismiss()
                         onOpenFullEditor()
                     } label: {
-                        Label("打开该助手全部高级设置（URL / 隔离 / 选择器 / 清理缓存）", systemImage: "gearshape.2.fill")
+                        Label("打开全部账号设置（名称 / URL / 隔离 / 选择器 / 清理）", systemImage: "gearshape.2.fill")
                     }
                 }
             }
-            .navigationTitle("\(latestAssistant.name) · 设置与额度")
+            .navigationTitle("\(latestAssistant.name) · 额度与设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -299,16 +303,13 @@ struct AppInspectorSheet: View {
                 }
             }
             .task {
-                await scanPage()
+                if webViewPool.existingWebView(for: latestAssistant.id, scope: .hub) != nil {
+                    isScanning = true
+                    snapshot = await webViewPool.inspectPageSettingsAndQuota(for: latestAssistant)
+                    isScanning = false
+                }
             }
         }
-    }
-
-    private func scanPage() async {
-        isScanning = true
-        let result = await webViewPool.inspectPageSettingsAndQuota(for: latestAssistant)
-        snapshot = result
-        isScanning = false
     }
 
     private func saveQuickLinksAndMemo() {

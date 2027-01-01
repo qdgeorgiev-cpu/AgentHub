@@ -10,6 +10,7 @@ struct AssistantsHubView: View {
 
     @State private var editingAssistant: AIAssistant?
     @State private var inspectingAssistant: AIAssistant?
+    @State private var cookieImportAssistant: AIAssistant?
     @State private var isAddingAssistant: Bool = false
 
     var body: some View {
@@ -39,8 +40,14 @@ struct AssistantsHubView: View {
                 isImmersiveMode: $isImmersiveMode,
                 onOpenFullEditor: {
                     editingAssistant = item
+                },
+                onImportCookie: {
+                    cookieImportAssistant = item
                 }
             )
+        }
+        .sheet(item: $cookieImportAssistant) { item in
+            CookieImportSheet(assistant: item, hubVM: hubVM)
         }
         .sheet(item: $editingAssistant) { item in
             AssistantEditorSheet(
@@ -78,14 +85,16 @@ struct AssistantsHubView: View {
         }
     }
 
-    // MARK: - WeChat Style Right Chat Header Bar
+    // MARK: - WeChat Style Dual-Mode Header Bar
 
     private func chatHeaderBar(for assistant: AIAssistant) -> some View {
         let state = webViewPool.state(for: assistant.id, scope: .hub)
         let isWebReady = assistant.mode == .web && !assistant.needsSetup
+        let isRefreshingQuota = hubVM.refreshingQuotaIDs.contains(assistant.id)
+        let isShowingNative = assistant.platformKind.supportsNativeChat && assistant.preferredDisplayMode == .native
 
         return VStack(spacing: 0) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 if showSidebarButton, let onToggleSidebar {
                     Button {
                         onToggleSidebar()
@@ -95,33 +104,69 @@ struct AssistantsHubView: View {
                     }
                 }
 
-                // 极简微信风聊天顶栏（隐藏浏览器网址感，只显示 AI 名称与在线状态/额度备注）
-                HStack(spacing: 7) {
-                    Circle()
-                        .fill(Color(hex: assistant.accentHex))
-                        .frame(width: 9, height: 9)
+                // AI 账号名 + 实时额度胶囊
+                Button {
+                    inspectingAssistant = assistant
+                    HapticFeedback.light()
+                } label: {
+                    HStack(spacing: 7) {
+                        Circle()
+                            .fill(Color(hex: assistant.accentHex))
+                            .frame(width: 9, height: 9)
 
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(assistant.name)
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(assistant.name)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
 
-                        if !assistant.quotaMemo.isEmpty {
-                            Text(assistant.quotaMemo)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        } else if assistant.mode == .web && !assistant.needsSetup {
-                            Text(state.isLoading ? "正在连接..." : "在线")
-                                .font(.caption2)
-                                .foregroundStyle(state.isLoading ? Color.secondary : Color.green)
-                                .lineLimit(1)
+                            HStack(spacing: 4) {
+                                if isRefreshingQuota {
+                                    ProgressView()
+                                        .scaleEffect(0.55)
+                                        .frame(width: 10, height: 10)
+                                    Text("同步额度...")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                } else if let badge = assistant.compactQuotaBadge {
+                                    Text(badge)
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(badge == "未登录" ? Color.orange : Color.green)
+                                        .lineLimit(1)
+                                } else if isWebReady {
+                                    Text(state.isLoading ? "正在连接..." : "点击查看额度")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
                         }
                     }
                 }
+                .buttonStyle(.plain)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                if isWebReady {
+                // 原生 ↔ 网页 一键双模切换（参考叠号轻量聊天 ↔ 网页窗口）
+                if isWebReady && assistant.platformKind.supportsNativeChat {
+                    HStack(spacing: 2) {
+                        modeChip(
+                            title: "原生",
+                            isActive: isShowingNative
+                        ) {
+                            hubVM.setDisplayMode(.native, for: assistant)
+                            HapticFeedback.light()
+                        }
+                        modeChip(
+                            title: "网页",
+                            isActive: !isShowingNative
+                        ) {
+                            hubVM.setDisplayMode(.web, for: assistant)
+                            HapticFeedback.light()
+                        }
+                    }
+                    .padding(2)
+                    .background(Capsule().fill(Color(.secondarySystemBackground)))
+                } else if isWebReady {
                     Button {
                         inspectingAssistant = assistant
                         HapticFeedback.light()
@@ -140,42 +185,55 @@ struct AssistantsHubView: View {
                 }
 
                 Menu {
-                    if isWebReady {
+                    if assistant.platformKind.supportsNativeQuota {
+                        Button {
+                            Task { await hubVM.syncWebViewCookiesAndRefreshQuota(for: assistant) }
+                        } label: {
+                            Label("同步登录态并刷新实时额度", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                    }
+
+                    Button {
+                        cookieImportAssistant = assistant
+                    } label: {
+                        Label("粘贴导入 Cookie / Token 登录", systemImage: "key.fill")
+                    }
+
+                    Button {
+                        inspectingAssistant = assistant
+                    } label: {
+                        Label("额度明细与视图缩放", systemImage: "speedometer")
+                    }
+
+                    if isShowingNative {
+                        Button {
+                            hubVM.clearProtocolChat(for: assistant)
+                        } label: {
+                            Label("开启新一轮原生对话", systemImage: "square.and.pencil")
+                        }
+                    }
+
+                    Divider()
+
+                    if isWebReady && !isShowingNative {
                         if state.canGoBack {
                             Button {
                                 webViewPool.goBack(assistantID: assistant.id, scope: .hub)
                             } label: {
-                                Label("返回上一页", systemImage: "chevron.left")
-                            }
-                        }
-
-                        if state.canGoForward {
-                            Button {
-                                webViewPool.goForward(assistantID: assistant.id, scope: .hub)
-                            } label: {
-                                Label("前进下一页", systemImage: "chevron.right")
+                                Label("网页返回上一页", systemImage: "chevron.left")
                             }
                         }
 
                         Button {
                             webViewPool.reload(assistant: assistant, scope: .hub)
                         } label: {
-                            Label("刷新当前对话", systemImage: "arrow.clockwise")
+                            Label("刷新网页", systemImage: "arrow.clockwise")
                         }
 
                         Button {
                             webViewPool.loadHome(assistant: assistant, scope: .hub)
                         } label: {
                             Label("回到入口首页", systemImage: "house")
-                        }
-
-                        Divider()
-
-                        Button {
-                            let clone = hubVM.duplicateAssistant(assistant)
-                            onSelectNewAssistant?(clone)
-                        } label: {
-                            Label("复制多开一个新窗口", systemImage: "plus.square.on.square")
                         }
 
                         Button {
@@ -194,31 +252,36 @@ struct AssistantsHubView: View {
                         }
 
                         Divider()
+                    }
 
-                        Button {
-                            hubVM.releaseBackgroundTabs()
-                        } label: {
-                            Label("释放后台多开内存（在线 \(webViewPool.loadedHubAssistantIDs.count) 个）", systemImage: "memorychip")
-                        }
+                    Button {
+                        let clone = hubVM.duplicateAssistant(assistant)
+                        onSelectNewAssistant?(clone)
+                    } label: {
+                        Label("同平台新增一个独立小号", systemImage: "plus.square.on.square")
+                    }
+
+                    Button {
+                        hubVM.releaseBackgroundTabs()
+                    } label: {
+                        Label("释放后台网页内存（在线 \(webViewPool.loadedHubAssistantIDs.count) 个）", systemImage: "memorychip")
                     }
 
                     Button {
                         editingAssistant = assistant
                     } label: {
-                        Label("编辑当前助手设置", systemImage: "gearshape")
+                        Label("编辑账号设置", systemImage: "gearshape")
                     }
 
-                    if assistant.mode == .web {
-                        Button(role: .destructive) {
-                            Task { await hubVM.clearCache(for: assistant) }
-                        } label: {
-                            Label("清除当前助手 Cookie/缓存", systemImage: "trash")
-                        }
+                    Button(role: .destructive) {
+                        Task { await hubVM.clearCache(for: assistant) }
+                    } label: {
+                        Label("退出登录并清除 Cookie/缓存", systemImage: "trash")
                     }
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.subheadline.weight(.semibold))
-                        .frame(width: 28, height: 28)
+                        .frame(width: 26, height: 26)
                 }
 
                 Button {
@@ -231,11 +294,11 @@ struct AssistantsHubView: View {
                 }
                 .accessibilityLabel("全屏聊天")
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 10)
             .padding(.vertical, 8)
             .background(Color(.systemBackground))
 
-            if isWebReady && state.isLoading && state.estimatedProgress > 0 && state.estimatedProgress < 1 {
+            if !isShowingNative && isWebReady && state.isLoading && state.estimatedProgress > 0 && state.estimatedProgress < 1 {
                 ProgressView(value: state.estimatedProgress)
                     .progressViewStyle(.linear)
                     .tint(Color(hex: assistant.accentHex))
@@ -246,22 +309,38 @@ struct AssistantsHubView: View {
         }
     }
 
-    // MARK: - Keep-Alive WebView ZStack (Multi-Open Simultaneously)
+    private func modeChip(title: String, isActive: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption2.weight(isActive ? .semibold : .regular))
+                .foregroundStyle(isActive ? Color.white : Color.secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(
+                    Capsule()
+                        .fill(isActive ? Color.accentColor : Color.clear)
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Dual-Mode Body (Keep-Alive WebViews + Native Protocol Chat)
 
     private var contentArea: some View {
         ZStack {
+            // 后台常驻所有已激活的 WebView 实例
             ForEach(hubVM.assistants) { assistant in
                 if assistant.mode == .web,
                    !assistant.needsSetup,
                    webViewPool.loadedHubAssistantIDs.contains(assistant.id) {
                     let isSelected = hubVM.selectedAssistant?.id == assistant.id
+                    let showWeb = isSelected && !(assistant.platformKind.supportsNativeChat && assistant.preferredDisplayMode == .native)
                     let webView = webViewPool.webView(for: assistant, scope: .hub)
                     let pageState = webViewPool.state(for: assistant.id, scope: .hub)
 
                     ZStack {
                         PersistentWebView(webView: webView)
 
-                        // 首次冷启动柔和过渡遮罩，避免白屏浏览器感
                         if pageState.isLoading && pageState.estimatedProgress < 0.55 && pageState.pageTitle.isEmpty {
                             VStack(spacing: 14) {
                                 RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -284,9 +363,9 @@ struct AssistantsHubView: View {
                         }
                     }
                     .animation(.easeOut(duration: 0.25), value: pageState.isLoading)
-                    .opacity(isSelected ? 1 : 0)
-                    .zIndex(isSelected ? 1 : 0)
-                    .allowsHitTesting(isSelected)
+                    .opacity(showWeb ? 1 : 0)
+                    .zIndex(showWeb ? 2 : 0)
+                    .allowsHitTesting(showWeb)
                 }
             }
 
@@ -297,15 +376,30 @@ struct AssistantsHubView: View {
                 } else if current.needsSetup {
                     setupPlaceholderCard(for: current)
                         .zIndex(5)
+                } else if current.platformKind.supportsNativeChat && current.preferredDisplayMode == .native {
+                    ProtocolChatPaneView(
+                        assistant: current,
+                        hubVM: hubVM,
+                        onSwitchToWeb: {
+                            hubVM.setDisplayMode(.web, for: current)
+                        },
+                        onImportCookie: {
+                            cookieImportAssistant = current
+                        },
+                        onOpenQuotaDetail: {
+                            inspectingAssistant = current
+                        }
+                    )
+                    .zIndex(4)
                 }
             } else {
                 VStack(spacing: 12) {
                     Image(systemName: "sparkles.rectangle.stack")
                         .font(.largeTitle)
                         .foregroundStyle(.secondary)
-                    Text("请在左侧选择或添加一个 AI 助手")
+                    Text("请在左侧选择或添加一个 AI 账号")
                         .font(.headline)
-                    Button("添加助手") {
+                    Button("添加账号") {
                         isAddingAssistant = true
                     }
                     .buttonStyle(.borderedProminent)
@@ -321,15 +415,12 @@ struct AssistantsHubView: View {
             Image(systemName: assistant.symbolName)
                 .font(.system(size: 52))
                 .foregroundStyle(Color(hex: assistant.accentHex))
-
             Text(assistant.name)
                 .font(.title2.weight(.bold))
-
             Text(assistant.needsSetup ? "尚未配置原生 App URL Scheme" : "快捷跳转地址：\(assistant.urlSchemeString)")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-
             HStack(spacing: 12) {
                 if !assistant.needsSetup {
                     Button {
@@ -340,7 +431,6 @@ struct AssistantsHubView: View {
                     .buttonStyle(.borderedProminent)
                     .tint(Color(hex: assistant.accentHex))
                 }
-
                 Button("修改配置") {
                     editingAssistant = assistant
                 }
@@ -357,39 +447,14 @@ struct AssistantsHubView: View {
             Image(systemName: assistant.symbolName)
                 .font(.system(size: 52))
                 .foregroundStyle(Color(hex: assistant.accentHex))
-
             Text("配置 \(assistant.name) 入口")
                 .font(.title2.weight(.bold))
-
-            Text("支持嵌入官方 Web 网页，或配置本地原生 App 的 URL Scheme 一键快捷拉起。")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 24)
-
-            VStack(spacing: 10) {
-                Button {
-                    var updated = assistant
-                    updated.mode = .web
-                    updated.urlString = "https://cue.ai"
-                    updated.isPlaceholder = false
-                    hubVM.updateAssistant(updated)
-                } label: {
-                    Label("一键填入 Web 入口示例（可随后修改）", systemImage: "globe")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(Color(hex: assistant.accentHex))
-
-                Button {
-                    editingAssistant = assistant
-                } label: {
-                    Label("自定义网页 URL 或 App URL Scheme", systemImage: "slider.horizontal.3")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
+            Button {
+                editingAssistant = assistant
+            } label: {
+                Label("自定义网页 URL 或 App URL Scheme", systemImage: "slider.horizontal.3")
             }
-            .frame(maxWidth: 320)
+            .buttonStyle(.borderedProminent)
         }
         .padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

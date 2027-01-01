@@ -50,6 +50,12 @@ struct AIAssistant: Identifiable, Codable, Hashable, Sendable {
     var pageZoom: Double
     var quotaMemo: String
 
+    // v2.0 平台多账号与原生协议字段
+    var platformKind: PlatformProtocolKind
+    var preferredDisplayMode: AccountChatDisplayMode
+    var boundThreadID: String
+    var quotaSnapshot: AccountQuotaSnapshot?
+
     init(
         id: UUID = UUID(),
         name: String,
@@ -59,19 +65,24 @@ struct AIAssistant: Identifiable, Codable, Hashable, Sendable {
         symbolName: String = "sparkles",
         accentHex: String = "#4F46E5",
         userAgentMode: UserAgentMode = .mobileSafari,
-        useIsolatedDataStore: Bool = false,
+        useIsolatedDataStore: Bool = true,
         customInputSelector: String = "",
         customSubmitSelector: String = "",
         isPlaceholder: Bool = false,
         settingsURLString: String = "",
         quotaURLString: String = "",
         pageZoom: Double = 1.0,
-        quotaMemo: String = ""
+        quotaMemo: String = "",
+        platformKind: PlatformProtocolKind? = nil,
+        preferredDisplayMode: AccountChatDisplayMode? = nil,
+        boundThreadID: String = "",
+        quotaSnapshot: AccountQuotaSnapshot? = nil
     ) {
+        let inferred = platformKind ?? PlatformProtocolKind.infer(from: name, urlString: urlString)
         self.id = id
         self.name = name
         self.mode = mode
-        self.urlString = urlString
+        self.urlString = urlString.isEmpty ? inferred.defaultWebURL : urlString
         self.urlSchemeString = urlSchemeString
         self.symbolName = symbolName
         self.accentHex = accentHex
@@ -84,13 +95,17 @@ struct AIAssistant: Identifiable, Codable, Hashable, Sendable {
         self.quotaURLString = quotaURLString
         self.pageZoom = pageZoom
         self.quotaMemo = quotaMemo
+        self.platformKind = inferred
+        self.preferredDisplayMode = preferredDisplayMode ?? (inferred.supportsNativeChat ? .native : .web)
+        self.boundThreadID = boundThreadID
+        self.quotaSnapshot = quotaSnapshot
     }
 
-    /// 兼容旧版 assistants.json 反序列化（新增字段缺省时自动给默认值）
     enum CodingKeys: String, CodingKey {
         case id, name, mode, urlString, urlSchemeString, symbolName, accentHex
         case userAgentMode, useIsolatedDataStore, customInputSelector, customSubmitSelector
         case isPlaceholder, settingsURLString, quotaURLString, pageZoom, quotaMemo
+        case platformKind, preferredDisplayMode, boundThreadID, quotaSnapshot
     }
 
     init(from decoder: Decoder) throws {
@@ -111,6 +126,13 @@ struct AIAssistant: Identifiable, Codable, Hashable, Sendable {
         quotaURLString = try c.decodeIfPresent(String.self, forKey: .quotaURLString) ?? ""
         pageZoom = try c.decodeIfPresent(Double.self, forKey: .pageZoom) ?? 1.0
         quotaMemo = try c.decodeIfPresent(String.self, forKey: .quotaMemo) ?? ""
+
+        let inferred = PlatformProtocolKind.infer(from: name, urlString: urlString)
+        platformKind = try c.decodeIfPresent(PlatformProtocolKind.self, forKey: .platformKind) ?? inferred
+        preferredDisplayMode = try c.decodeIfPresent(AccountChatDisplayMode.self, forKey: .preferredDisplayMode)
+            ?? (platformKind.supportsNativeChat ? .native : .web)
+        boundThreadID = try c.decodeIfPresent(String.self, forKey: .boundThreadID) ?? ""
+        quotaSnapshot = try c.decodeIfPresent(AccountQuotaSnapshot.self, forKey: .quotaSnapshot)
     }
 
     var resolvedWebURL: URL? {
@@ -140,6 +162,22 @@ struct AIAssistant: Identifiable, Codable, Hashable, Sendable {
         }
     }
 
+    /// 左侧列表和顶栏展示的紧凑额度文本
+    var compactQuotaBadge: String? {
+        if let snap = quotaSnapshot {
+            if !snap.isLoggedIn {
+                return "未登录"
+            }
+            if !snap.summaryText.isEmpty {
+                return snap.summaryText
+            }
+        }
+        if !quotaMemo.isEmpty {
+            return quotaMemo
+        }
+        return nil
+    }
+
     private static func normalizeWebURL(_ raw: String) -> URL? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -149,86 +187,82 @@ struct AIAssistant: Identifiable, Codable, Hashable, Sendable {
         return URL(string: "https://\(trimmed)")
     }
 
-    static let geminiAgentPreset = AIAssistant(
-        id: UUID(uuidString: "11111111-1111-4111-8111-111111111105") ?? UUID(),
-        name: "Gemini Agent",
+    static let legacyHeyMomoID = UUID(uuidString: "11111111-1111-4111-8111-111111111106")!
+
+    static let harkPreset = AIAssistant(
+        id: UUID(uuidString: "11111111-1111-4111-8111-111111111101") ?? UUID(),
+        name: "Hark · 主号",
         mode: .web,
-        urlString: "https://gemini.google.com",
-        urlSchemeString: "",
-        symbolName: "wand.and.stars",
-        accentHex: "#2563EB",
-        userAgentMode: .mobileSafari,
-        useIsolatedDataStore: false,
-        settingsURLString: "https://gemini.google.com/app",
-        quotaURLString: "https://one.google.com/plans",
-        pageZoom: 1.0,
-        quotaMemo: ""
+        urlString: "https://app.hark.com",
+        symbolName: "waveform.circle.fill",
+        accentHex: "#4F46E5",
+        useIsolatedDataStore: true,
+        settingsURLString: "https://app.hark.com",
+        quotaURLString: "https://app.hark.com",
+        platformKind: .hark,
+        preferredDisplayMode: .native
     )
 
-    static let heyMomoPreset = AIAssistant(
-        id: UUID(uuidString: "11111111-1111-4111-8111-111111111106") ?? UUID(),
-        name: "Hey Momo",
+    static let musePreset = AIAssistant(
+        id: UUID(uuidString: "11111111-1111-4111-8111-111111111102") ?? UUID(),
+        name: "Muse · 主号",
         mode: .web,
-        urlString: "https://hey-momo.com",
-        urlSchemeString: "",
-        symbolName: "heart.circle.fill",
-        accentHex: "#E11D48",
-        userAgentMode: .mobileSafari,
-        useIsolatedDataStore: false,
-        settingsURLString: "https://hey-momo.com",
-        quotaURLString: "https://hey-momo.com",
-        pageZoom: 1.0,
-        quotaMemo: ""
+        urlString: "https://muse.ai",
+        symbolName: "sparkles",
+        accentHex: "#9333EA",
+        useIsolatedDataStore: true,
+        settingsURLString: "https://muse.ai",
+        quotaURLString: "https://muse.ai",
+        platformKind: .muse,
+        preferredDisplayMode: .web
+    )
+
+    static let cuePreset = AIAssistant(
+        id: UUID(uuidString: "11111111-1111-4111-8111-111111111104") ?? UUID(),
+        name: "Cue · 主号",
+        mode: .web,
+        urlString: "https://cue.im",
+        symbolName: "bubble.left.and.text.bubble.right.fill",
+        accentHex: "#EA580C",
+        useIsolatedDataStore: true,
+        settingsURLString: "https://cue.im",
+        quotaURLString: "https://cue.im",
+        platformKind: .cue,
+        preferredDisplayMode: .native
+    )
+
+    static let geminiAgentPreset = AIAssistant(
+        id: UUID(uuidString: "11111111-1111-4111-8111-111111111105") ?? UUID(),
+        name: "Gemini · 主号",
+        mode: .web,
+        urlString: "https://gemini.google.com/app",
+        symbolName: "wand.and.stars",
+        accentHex: "#2563EB",
+        useIsolatedDataStore: true,
+        settingsURLString: "https://gemini.google.com/app",
+        quotaURLString: "https://one.google.com/plans",
+        platformKind: .gemini,
+        preferredDisplayMode: .native
+    )
+
+    static let picklePreset = AIAssistant(
+        id: UUID(uuidString: "11111111-1111-4111-8111-111111111103") ?? UUID(),
+        name: "Pickle · 主号",
+        mode: .web,
+        urlString: "https://pickle.com",
+        symbolName: "bolt.circle.fill",
+        accentHex: "#16A34A",
+        useIsolatedDataStore: true,
+        platformKind: .pickle,
+        preferredDisplayMode: .web
     )
 
     static let defaultPresets: [AIAssistant] = [
-        AIAssistant(
-            id: UUID(uuidString: "11111111-1111-4111-8111-111111111101") ?? UUID(),
-            name: "Hark",
-            mode: .web,
-            urlString: "https://www.hark.com",
-            urlSchemeString: "",
-            symbolName: "waveform.circle.fill",
-            accentHex: "#4F46E5",
-            userAgentMode: .mobileSafari,
-            useIsolatedDataStore: false
-        ),
-        AIAssistant(
-            id: UUID(uuidString: "11111111-1111-4111-8111-111111111102") ?? UUID(),
-            name: "Muse",
-            mode: .web,
-            urlString: "https://muse.ai",
-            urlSchemeString: "",
-            symbolName: "sparkles",
-            accentHex: "#9333EA",
-            userAgentMode: .mobileSafari,
-            useIsolatedDataStore: false
-        ),
-        AIAssistant(
-            id: UUID(uuidString: "11111111-1111-4111-8111-111111111103") ?? UUID(),
-            name: "Pickle",
-            mode: .web,
-            urlString: "https://pickle.com",
-            urlSchemeString: "",
-            symbolName: "bolt.circle.fill",
-            accentHex: "#16A34A",
-            userAgentMode: .mobileSafari,
-            useIsolatedDataStore: false
-        ),
-        AIAssistant(
-            id: UUID(uuidString: "11111111-1111-4111-8111-111111111104") ?? UUID(),
-            name: "Cue",
-            mode: .web,
-            urlString: "",
-            urlSchemeString: "",
-            symbolName: "bubble.left.and.text.bubble.right.fill",
-            accentHex: "#EA580C",
-            userAgentMode: .mobileSafari,
-            useIsolatedDataStore: false,
-            isPlaceholder: true
-        ),
         geminiAgentPreset,
-        heyMomoPreset
+        harkPreset,
+        cuePreset,
+        musePreset,
+        picklePreset
     ]
 
     static let availableSymbols: [String] = [
@@ -237,13 +271,13 @@ struct AIAssistant: Identifiable, Codable, Hashable, Sendable {
         "bolt.circle.fill",
         "bubble.left.and.text.bubble.right.fill",
         "wand.and.stars",
-        "heart.circle.fill",
         "cpu.fill",
         "brain.head.profile",
         "globe",
         "terminal.fill",
         "magnifyingglass.circle.fill",
-        "star.circle.fill"
+        "star.circle.fill",
+        "person.crop.circle.fill"
     ]
 
     static let availableColors: [String] = [
