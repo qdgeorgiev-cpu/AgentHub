@@ -55,12 +55,21 @@ enum MuseProtocolClient {
     private static let actionCache = ActionIDCache()
     private static let credsCache = GatewayCredsCache()
 
+    private static let chrome136UA =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
+
     private static func makeHeaders(cookieHeader: String) -> [String: String] {
         [
             "Cookie": cookieHeader,
             "Origin": origin,
             "Referer": "\(origin)/",
-            "User-Agent": PlatformProtocolRouter.desktopChromeUA
+            "User-Agent": chrome136UA,
+            "sec-ch-ua": "\"Chromium\";v=\"136\", \"Google Chrome\";v=\"136\", \"Not.A/Brand\";v=\"99\"",
+            "sec-ch-ua-mobile": "?0",
+            "sec-ch-ua-platform": "\"macOS\"",
+            "sec-fetch-site": "same-origin",
+            "sec-fetch-mode": "cors",
+            "sec-fetch-dest": "empty"
         ]
     }
 
@@ -97,15 +106,25 @@ enum MuseProtocolClient {
                 return .fallbackWebView("Muse 登录检查响应异常")
             }
             let text = String(data: data, encoding: .utf8) ?? ""
+            if let refusal = http.value(forHTTPHeaderField: "x-hatch-proxy-refusal"), !refusal.isEmpty {
+                return .fallbackWebView("Muse 边缘网关拒绝请求 (\(refusal))，请切到网页窗口或检查网络节点。")
+            }
             if ProtocolDateHelper.looksLikeHTMLChallenge(statusCode: http.statusCode, body: text) {
                 return .fallbackWebView("Muse 触发网络校验 (HTTP \(http.statusCode))，请在网页窗口验证。")
             }
             if http.statusCode == 401 || http.statusCode == 403 {
-                return .needsAuth("Muse 登录态已过期，请重新登录或导入最新 Cookie。")
+                if AccountCookieStore.extractCookieValue(named: "hatch_sess", from: cleanCookie) == nil {
+                    return .needsAuth("导入的 Cookie 中缺少关键字段 hatch_sess，请确认已在电脑打开 https://muse.ai 登录完成后再导出。")
+                }
+                return .needsAuth("Muse 登录态已过期，请重新登录 https://muse.ai 并导出最新 Cookie。")
             }
-            if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let authenticated = json["authenticated"] as? Bool, !authenticated {
-                return .needsAuth("Muse 当前未登录")
+            if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                if let ok = json["ok"] as? Bool, !ok {
+                    return .needsAuth("Muse 当前未登录")
+                }
+                if let authenticated = json["authenticated"] as? Bool, !authenticated {
+                    return .needsAuth("Muse 当前未登录")
+                }
             }
         } catch {
             return .fallbackWebView("连接 Muse 失败：\(error.localizedDescription)")
@@ -462,7 +481,7 @@ enum MuseProtocolClient {
             let handshakeResult = await MuseNoiseConnection.connect(
                 url: wsURL,
                 origin: origin,
-                userAgent: PlatformProtocolRouter.desktopChromeUA
+                userAgent: chrome136UA
             )
             switch handshakeResult {
             case .ok(let conn):
@@ -516,7 +535,7 @@ enum MuseProtocolClient {
                     lastLeaseErr = errMsg
                     if consecutiveNetErrs >= 3 { break wakeLoop }
                     continue
-                case .success(let (status, data)):
+                case .success(let status, let data):
                     consecutiveNetErrs = 0
                     if status == 401 || status == 403 {
                         let bodyText = String(data: data, encoding: .utf8) ?? ""
@@ -576,7 +595,7 @@ enum MuseProtocolClient {
         switch tokenResp {
         case .failure(let err):
             return .fallbackWebView("Muse 获取网关凭证失败：\(err)")
-        case .success(let (status, data)):
+        case .success(let status, let data):
             let bodyText = String(data: data, encoding: .utf8) ?? ""
             if status == 401 {
                 return .needsAuth("Muse 登录已过期，请重新登录。")
@@ -602,7 +621,7 @@ enum MuseProtocolClient {
 
         var notaryToken = (tokenJSON["notary_token"] as? String) ?? (tokenJSON["notaryToken"] as? String)
         if notaryToken == nil || notaryToken?.isEmpty == true {
-            if case .success(let (nStatus, nData)) = await postMuseJSON(
+            if case .success(let nStatus, let nData) = await postMuseJSON(
                 path: "/api/hatch/noise-notary-token",
                 cookieHeader: cookieHeader,
                 body: ["vmName": lease.vmName],
@@ -1246,6 +1265,8 @@ enum MuseProtocolClient {
         for (k, v) in makeHeaders(cookieHeader: cookieHeader) {
             req.setValue(v, forHTTPHeaderField: k)
         }
+        req.setValue("navigate", forHTTPHeaderField: "sec-fetch-mode")
+        req.setValue("document", forHTTPHeaderField: "sec-fetch-dest")
         guard let (data, _) = try? await APINetworkSession.streaming.data(for: req),
               let html = String(data: data, encoding: .utf8) else {
             return nil
@@ -1255,7 +1276,7 @@ enum MuseProtocolClient {
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
         let matches = regex.matches(in: html, range: NSRange(html.startIndex..<html.endIndex, in: html))
         var paths: [String] = []
-        for m in matches.prefix(12) {
+        for m in matches.prefix(40) {
             if let r = Range(m.range, in: html) {
                 let p = String(html[r])
                 if !paths.contains(p) { paths.append(p) }
@@ -1264,13 +1285,32 @@ enum MuseProtocolClient {
 
         for path in paths {
             guard let jsURL = URL(string: "\(origin)\(path)") else { continue }
-            var jsReq = URLRequest(url: jsURL, timeoutInterval: 12)
+            var jsReq = URLRequest(url: jsURL, timeoutInterval: 10)
             for (k, v) in makeHeaders(cookieHeader: cookieHeader) {
                 jsReq.setValue(v, forHTTPHeaderField: k)
             }
-            if let (jsData, _) = try? await APINetworkSession.streaming.data(for: jsReq),
-               let js = String(data: jsData, encoding: .utf8),
-               js.contains("includeAgreement"),
+            jsReq.setValue("script", forHTTPHeaderField: "sec-fetch-dest")
+            jsReq.setValue("no-cors", forHTTPHeaderField: "sec-fetch-mode")
+            guard let (jsData, _) = try? await APINetworkSession.streaming.data(for: jsReq),
+                  let js = String(data: jsData, encoding: .utf8) else {
+                continue
+            }
+            if let range = js.range(of: "fetchSubscriptionAction") {
+                let prefixText = String(js[..<range.lowerBound].suffix(240))
+                let parts = prefixText.split(separator: "\"").reversed()
+                for part in parts {
+                    let s = String(part)
+                    if (32...64).contains(s.count),
+                       s.unicodeScalars.allSatisfy({
+                           ($0.value >= 48 && $0.value <= 57)
+                               || ($0.value >= 65 && $0.value <= 70)
+                               || ($0.value >= 97 && $0.value <= 102)
+                       }) {
+                        return s
+                    }
+                }
+            }
+            if js.contains("includeAgreement"),
                let idRegex = try? NSRegularExpression(pattern: "\"([0-9a-fA-F]{32,64})\""),
                let idMatch = idRegex.firstMatch(in: js, range: NSRange(js.startIndex..<js.endIndex, in: js)),
                let idRange = Range(idMatch.range(at: 1), in: js) {

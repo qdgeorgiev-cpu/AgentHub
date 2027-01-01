@@ -105,10 +105,21 @@ final class AccountCookieStore: @unchecked Sendable {
                     arr = nested
                 }
                 if !arr.isEmpty {
+                    let nowEpoch = Date().timeIntervalSince1970
                     let parsed = arr.compactMap { item -> ParsedCookieItem? in
                         guard let name = (item["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                               !name.isEmpty else { return nil }
-                        let value = (item["value"] as? String) ?? ""
+                        let isSession = (item["session"] as? Bool) ?? false
+                        if !isSession {
+                            let exp: Double? = (item["expirationDate"] as? Double)
+                                ?? (item["expires"] as? Double)
+                                ?? (item["expirationDate"] as? Int).map(Double.init)
+                            if let exp, exp > 0, exp < (nowEpoch - 60) {
+                                return nil
+                            }
+                        }
+                        let value = ((item["value"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !value.isEmpty else { return nil }
                         let domain = (item["domain"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
                         let path = (item["path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "/"
                         let secure = (item["secure"] as? Bool) ?? true
@@ -140,7 +151,7 @@ final class AccountCookieStore: @unchecked Sendable {
                 let secure = cols[3].uppercased() == "TRUE"
                 let name = cols[5].trimmingCharacters(in: .whitespaces)
                 let value = cols[6].trimmingCharacters(in: .whitespaces)
-                if !name.isEmpty {
+                if !name.isEmpty && !value.isEmpty {
                     netscapeItems.append(
                         ParsedCookieItem(
                             name: name,
@@ -168,7 +179,7 @@ final class AccountCookieStore: @unchecked Sendable {
             guard let eqIdx = pair.firstIndex(of: "=") else { continue }
             let name = String(pair[..<eqIdx]).trimmingCharacters(in: .whitespaces)
             let value = String(pair[pair.index(after: eqIdx)...]).trimmingCharacters(in: .whitespaces)
-            if !name.isEmpty {
+            if !name.isEmpty && !value.isEmpty {
                 headerItems.append(
                     ParsedCookieItem(
                         name: name,
@@ -184,15 +195,24 @@ final class AccountCookieStore: @unchecked Sendable {
     }
 
     static func buildCookieHeader(from items: [ParsedCookieItem]) -> String {
-        var seen = Set<String>()
-        var pairs: [String] = []
+        var orderedKeys: [String] = []
+        var valueMap: [String: String] = [:]
         for item in items {
             let key = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !key.isEmpty, !seen.contains(key) else { continue }
-            seen.insert(key)
-            pairs.append("\(key)=\(item.value)")
+            let val = item.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !key.isEmpty, !val.isEmpty else { continue }
+            if valueMap[key] == nil {
+                orderedKeys.append(key)
+                valueMap[key] = val
+            } else if val.count > (valueMap[key]?.count ?? 0) {
+                // 若同名 Cookie 存在多域条目（如 muse.ai 与 .muse.ai），优先保留更完整的非空令牌
+                valueMap[key] = val
+            }
         }
-        return pairs.joined(separator: "; ")
+        return orderedKeys.compactMap { key in
+            guard let val = valueMap[key] else { return nil }
+            return "\(key)=\(val)"
+        }.joined(separator: "; ")
     }
 
     static func extractCookieValue(named target: String, from cookieHeader: String) -> String? {
@@ -314,8 +334,12 @@ final class AccountCookieStore: @unchecked Sendable {
                 }
             }
         }
+        let now = Date()
         for cookie in matched {
-            mergedMap[cookie.name] = cookie.value
+            if let exp = cookie.expiresDate, exp < now { continue }
+            let val = cookie.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !val.isEmpty else { continue }
+            mergedMap[cookie.name] = val
         }
 
         let header = mergedMap

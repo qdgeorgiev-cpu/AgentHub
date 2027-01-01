@@ -137,6 +137,11 @@ struct CookieImportSheet: View {
             return names.contains("__secure-1psid") ? "（已包含关键 __Secure-1PSID ✓）" : "（警告：缺少 __Secure-1PSID）"
         case .cue:
             return (names.contains("cue_session_id") || names.contains("session_id")) ? "（已包含关键 Session Token ✓）" : ""
+        case .muse:
+            return names.contains("hatch_sess") ? "（已包含关键 hatch_sess ✓）" : "（警告：缺少 hatch_sess，请在 muse.ai 页面导出）"
+        case .hark:
+            let hasHark = names.contains { $0.contains("hark.session_token") }
+            return hasHark ? "（已包含关键 session_token ✓）" : ""
         default:
             return ""
         }
