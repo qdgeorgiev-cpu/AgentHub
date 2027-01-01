@@ -113,7 +113,7 @@ enum ProtocolWebSocketConnector {
     private final class OpenDelegate: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
         private let lock = NSLock()
         private var continuation: CheckedContinuation<Result<Void, Error>, Never>?
-        private var settled = false
+        private var settledResult: Result<Void, Error>?
 
         func waitForOpen(timeoutSeconds: Double) async -> Result<Void, Error> {
             let safeTimeout = timeoutSeconds.isFinite ? min(max(timeoutSeconds, 2.0), 30.0) : 15.0
@@ -121,9 +121,9 @@ enum ProtocolWebSocketConnector {
             return await withTaskCancellationHandler {
                 await withCheckedContinuation { cont in
                     lock.lock()
-                    if settled {
+                    if let existing = settledResult {
                         lock.unlock()
-                        cont.resume(returning: .failure(URLError(.cannotConnectToHost)))
+                        cont.resume(returning: existing)
                         return
                     }
                     continuation = cont
@@ -141,11 +141,11 @@ enum ProtocolWebSocketConnector {
 
         func resolve(_ result: Result<Void, Error>) {
             lock.lock()
-            guard !settled else {
+            guard settledResult == nil else {
                 lock.unlock()
                 return
             }
-            settled = true
+            settledResult = result
             let cont = continuation
             continuation = nil
             lock.unlock()

@@ -285,14 +285,14 @@ enum MuseProtocolClient {
         var lastEmitAt = Date.distantPast
         var lastEmitLen = 0
 
-        func emitIfNeeded(force: Bool = false) {
-            let trimmed = state.replyText.trimmingCharacters(in: .whitespacesAndNewlines)
+        func emitIfNeeded(_ replyText: String, force: Bool = false) {
+            let trimmed = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return }
             let now = Date()
-            if force || (now.timeIntervalSince(lastEmitAt) >= 0.12 && state.replyText.count != lastEmitLen) || state.replyText.count - lastEmitLen >= 36 {
-                onProgress(state.replyText)
+            if force || (now.timeIntervalSince(lastEmitAt) >= 0.12 && replyText.count != lastEmitLen) || replyText.count - lastEmitLen >= 36 {
+                onProgress(replyText)
                 lastEmitAt = now
-                lastEmitLen = state.replyText.count
+                lastEmitLen = replyText.count
             }
         }
 
@@ -300,12 +300,16 @@ enum MuseProtocolClient {
             if Task.isCancelled { break }
             // 先消费已入队的 JSON 事件行
             while let line = await conn.popQueuedLine() {
-                if let terminalError = processEventLine(line, state: &state, emitProgress: {
-                    emitIfNeeded(force: false)
-                }) {
+                let outcome = processEventLine(line, state: &state)
+                switch outcome {
+                case .none:
+                    break
+                case .didUpdateText:
+                    emitIfNeeded(state.replyText, force: false)
+                case .terminalError(let terminalError):
                     let current = state.replyText.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !current.isEmpty {
-                        emitIfNeeded(force: true)
+                        emitIfNeeded(state.replyText, force: true)
                         return .ok(PlatformProtocolReply(text: current, boundThreadID: state.sessionID))
                     }
                     return .fallbackWebView(terminalError)
@@ -318,7 +322,7 @@ enum MuseProtocolClient {
             if let err = await conn.consumeStreamError(for: streamSID) {
                 let current = state.replyText.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !current.isEmpty {
-                    emitIfNeeded(force: true)
+                    emitIfNeeded(state.replyText, force: true)
                     return .ok(PlatformProtocolReply(text: current, boundThreadID: state.sessionID))
                 }
                 return .fallbackWebView("Muse 对话接口错误：\(err)")
@@ -327,7 +331,7 @@ enum MuseProtocolClient {
             if let settle = state.settleDeadline, Date() >= settle {
                 let current = state.replyText.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !current.isEmpty {
-                    emitIfNeeded(force: true)
+                    emitIfNeeded(state.replyText, force: true)
                     return .ok(PlatformProtocolReply(text: current, boundThreadID: state.sessionID))
                 }
             }
@@ -382,7 +386,7 @@ enum MuseProtocolClient {
                     if sid == 1 || sid == streamSID {
                         let current = state.replyText.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !current.isEmpty {
-                            emitIfNeeded(force: true)
+                            emitIfNeeded(state.replyText, force: true)
                             return .ok(PlatformProtocolReply(text: current, boundThreadID: state.sessionID))
                         }
                         return .fallbackWebView("Muse Noise 流重置(\(code))：\(reason)")
@@ -393,7 +397,7 @@ enum MuseProtocolClient {
             case .fatal(let msg):
                 let current = state.replyText.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !current.isEmpty {
-                    emitIfNeeded(force: true)
+                    emitIfNeeded(state.replyText, force: true)
                     return .ok(PlatformProtocolReply(text: current, boundThreadID: state.sessionID))
                 }
                 return .fallbackWebView(msg)
@@ -403,7 +407,7 @@ enum MuseProtocolClient {
         // 流结束或超时后，若已有内容直接返回；否则尝试 /chat/history 兜底恢复一次
         let finalReply = state.replyText.trimmingCharacters(in: .whitespacesAndNewlines)
         if !finalReply.isEmpty {
-            emitIfNeeded(force: true)
+            emitIfNeeded(state.replyText, force: true)
             return .ok(PlatformProtocolReply(text: finalReply, boundThreadID: state.sessionID))
         }
 
@@ -746,14 +750,19 @@ enum MuseProtocolClient {
         }
     }
 
+    private enum EventLineResult {
+        case none
+        case didUpdateText
+        case terminalError(String)
+    }
+
     private static func processEventLine(
         _ line: String,
-        state: inout MuseStreamTurnState,
-        emitProgress: () -> Void
-    ) -> String? {
+        state: inout MuseStreamTurnState
+    ) -> EventLineResult {
         guard let data = line.data(using: .utf8),
               let ev = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return nil
+            return .none
         }
 
         let payload = (ev["payload"] as? [String: Any]) ?? [:]
@@ -780,16 +789,16 @@ enum MuseProtocolClient {
                 } else if let foreign = evExec, state.executionID != foreign {
                     state.ignoredExecutionIDs.insert(foreign)
                 }
-                return nil
+                return .none
             }
             if let ex = evExec, state.ignoredExecutionIDs.contains(ex) {
-                return nil
+                return .none
             }
             if let expectedExec = state.executionID, let actualExec = evExec, expectedExec != actualExec {
-                return nil
+                return .none
             }
             if let expectedOrigin = state.originID, let actualOrigin = evOrigin, expectedOrigin != actualOrigin {
-                return nil
+                return .none
             }
         }
 
@@ -799,7 +808,7 @@ enum MuseProtocolClient {
 
         switch evName {
         case "message.user":
-            return nil
+            return .none
 
         case "delta.message_start":
             if !isSubagent {
@@ -808,19 +817,19 @@ enum MuseProtocolClient {
                 state.curBubbleText = ""
             }
             state.settleDeadline = nil
-            return nil
+            return .none
 
         case "delta.text_append":
             guard !isSubagent else {
                 state.settleDeadline = nil
-                return nil
+                return .none
             }
             let msgID = eventMessageID(ev: ev, payload: payload)
             if let mid = msgID, state.completedMsgIDs.contains(mid) {
-                return nil
+                return .none
             }
             guard let t = payload["text"] as? String, !t.isEmpty else {
-                return nil
+                return .none
             }
             if !state.curMsgHasText {
                 state.curBubbleStartCount = state.replyText.count
@@ -828,17 +837,17 @@ enum MuseProtocolClient {
                 let tTrim = t.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !tTrim.isEmpty && state.completedBubbleTexts.contains(tTrim) {
                     if let mid = msgID { state.completedMsgIDs.insert(mid) }
-                    return nil
+                    return .none
                 }
             }
             let chunk: String
             if state.curBubbleText.count >= 4 {
                 if t == state.curBubbleText {
-                    return nil
+                    return .none
                 }
                 if t.hasPrefix(state.curBubbleText) {
                     let suffix = String(t.dropFirst(state.curBubbleText.count))
-                    if suffix.isEmpty { return nil }
+                    if suffix.isEmpty { return .none }
                     chunk = suffix
                 } else {
                     chunk = t
@@ -860,14 +869,14 @@ enum MuseProtocolClient {
             state.curBubbleText.append(chunk)
             state.curMsgHasText = true
             state.settleDeadline = nil
-            emitProgress()
-            return nil
+            return .didUpdateText
 
         case "delta.message_done":
             guard !isSubagent else {
                 state.settleDeadline = nil
-                return nil
+                return .none
             }
+            var didUpdate = false
             let msgID = eventMessageID(ev: ev, payload: payload)
             if state.curMsgHasText {
                 let bubbleTrim = state.curBubbleText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -887,7 +896,7 @@ enum MuseProtocolClient {
                     }
                     state.replyText.append(fallbackText)
                     state.completedBubbleTexts.insert(trimmed)
-                    emitProgress()
+                    didUpdate = true
                 }
             }
             if let mid = msgID {
@@ -903,13 +912,14 @@ enum MuseProtocolClient {
                 let waitSecs: TimeInterval = (isIdleActivity(state.lastActivityCode) || state.chatStreamEnded) ? 1.0 : 2.0
                 state.settleDeadline = Date().addingTimeInterval(waitSecs)
             }
-            return nil
+            return didUpdate ? .didUpdateText : .none
 
         case "message.assistant":
             guard !isSubagent else {
                 state.settleDeadline = nil
-                return nil
+                return .none
             }
+            var didUpdate = false
             let txt = (ev["display_text"] as? String)
                 ?? (payload["display_text"] as? String)
                 ?? (payload["content"] as? String)
@@ -923,14 +933,14 @@ enum MuseProtocolClient {
                 }
                 state.replyText.append(trimmed)
                 state.completedBubbleTexts.insert(trimmed)
-                emitProgress()
+                didUpdate = true
             }
             state.sawMessageDone = true
             state.needParagraphSep = !state.replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             if !state.replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 state.settleDeadline = Date().addingTimeInterval(1.1)
             }
-            return nil
+            return didUpdate ? .didUpdateText : .none
 
         case "agent.status":
             let code = (
@@ -953,7 +963,7 @@ enum MuseProtocolClient {
                     state.settleDeadline = Date().addingTimeInterval(0.9)
                 }
             }
-            return nil
+            return .none
 
         case "error", "chat.error", "turn.error":
             let detail = (payload["message"] as? String)
@@ -961,10 +971,10 @@ enum MuseProtocolClient {
                 ?? (ev["message"] as? String)
                 ?? (ev["error"] as? String)
                 ?? "Muse 返回未知错误"
-            return detail
+            return .terminalError(detail)
 
         default:
-            return nil
+            return .none
         }
     }
 
@@ -1638,6 +1648,10 @@ private actor MuseNoiseConnection {
         if !bytes.isEmpty {
             var buf = streamLineBufs[streamID] ?? Data()
             buf.append(bytes)
+            // 防止异常超大单行无换行符导致内存暴涨
+            if buf.count > 4 * 1024 * 1024 {
+                buf.removeAll(keepingCapacity: false)
+            }
             while let nlIndex = buf.firstIndex(of: 0x0A) {
                 let lineData = Data(buf[buf.startIndex..<nlIndex])
                 buf.removeSubrange(buf.startIndex...nlIndex)
@@ -1646,13 +1660,14 @@ private actor MuseNoiseConnection {
                 }
             }
             if !buf.isEmpty,
+               buf.count <= 512 * 1024,
                let text = String(data: buf, encoding: .utf8) {
                 let cleaned = cleanSSEDataPrefix(text)
                 if !cleaned.isEmpty,
                    cleaned.hasSuffix("}"),
                    let checkData = cleaned.data(using: .utf8),
                    (try? JSONSerialization.jsonObject(with: checkData)) != nil {
-                    queuedLines.append(cleaned)
+                    enqueueCleanedLine(cleaned)
                     buf.removeAll()
                 }
             }
@@ -1676,6 +1691,9 @@ private actor MuseNoiseConnection {
     private func enqueueCleanedLine(_ raw: String) {
         let cleaned = cleanSSEDataPrefix(raw)
         if !cleaned.isEmpty {
+            if queuedLines.count >= 2048 {
+                queuedLines.removeFirst()
+            }
             queuedLines.append(cleaned)
         }
     }
