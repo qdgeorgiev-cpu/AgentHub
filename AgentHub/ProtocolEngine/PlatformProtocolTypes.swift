@@ -55,6 +55,131 @@ enum ProtocolDateHelper {
     }
 }
 
+/// 严格遵循 application/x-www-form-urlencoded 规范的编码器
+/// 修复 Foundation URLComponents.percentEncodedQuery 不编码 + / & / = 导致请求体损坏的问题
+enum ProtocolURLFormEncoder {
+    private static let unreservedBytes: Set<UInt8> = {
+        var set = Set<UInt8>()
+        for b in UInt8(ascii: "A")...UInt8(ascii: "Z") { set.insert(b) }
+        for b in UInt8(ascii: "a")...UInt8(ascii: "z") { set.insert(b) }
+        for b in UInt8(ascii: "0")...UInt8(ascii: "9") { set.insert(b) }
+        set.insert(UInt8(ascii: "-"))
+        set.insert(UInt8(ascii: "."))
+        set.insert(UInt8(ascii: "_"))
+        set.insert(UInt8(ascii: "~"))
+        return set
+    }()
+
+    static func encodeComponent(_ value: String) -> String {
+        var out = String()
+        out.reserveCapacity(value.utf8.count * 2)
+        for byte in value.utf8 {
+            if unreservedBytes.contains(byte) {
+                out.append(Character(UnicodeScalar(byte)))
+            } else if byte == UInt8(ascii: " ") {
+                out.append("+")
+            } else {
+                out.append(String(format: "%%%02X", byte))
+            }
+        }
+        return out
+    }
+
+    static func encode(_ pairs: [(String, String)]) -> String {
+        pairs.map { "\(encodeComponent($0.0))=\(encodeComponent($0.1))" }
+            .joined(separator: "&")
+    }
+}
+
+/// 供 Cue / Muse 共用的单读取协程 WebSocket 缓冲器（iOS 16+ 安全，支持任意单次读取超时且绝不并发调用 ws.receive()）
+actor ProtocolWSReceiver {
+    enum Item: Sendable {
+        case data(Data)
+        case text(String)
+        case closed(String)
+    }
+
+    private let ws: URLSessionWebSocketTask
+    private var readerTask: Task<Void, Never>?
+    private var queue: [Item] = []
+    private var waiter: (id: UUID, cont: CheckedContinuation<Item?, Never>)?
+    private var isClosed = false
+
+    init(ws: URLSessionWebSocketTask) {
+        self.ws = ws
+    }
+
+    func start() {
+        guard readerTask == nil else { return }
+        let socket = ws
+        readerTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do {
+                    let message = try await socket.receive()
+                    guard let self else { return }
+                    switch message {
+                    case .data(let d):
+                        await self.enqueue(.data(d))
+                    case .string(let s):
+                        await self.enqueue(.text(s))
+                    @unknown default:
+                        continue
+                    }
+                } catch {
+                    guard let self else { return }
+                    await self.enqueue(.closed("WebSocket 连接已关闭：\(error.localizedDescription)"))
+                    return
+                }
+            }
+        }
+    }
+
+    private func enqueue(_ item: Item) {
+        if let pending = waiter {
+            waiter = nil
+            pending.cont.resume(returning: item)
+        } else {
+            queue.append(item)
+        }
+    }
+
+    private func expireWaiter(id: UUID) {
+        if let pending = waiter, pending.id == id {
+            waiter = nil
+            pending.cont.resume(returning: nil)
+        }
+    }
+
+    func next(timeoutSeconds: Double) async -> Item? {
+        if !queue.isEmpty {
+            return queue.removeFirst()
+        }
+        if isClosed {
+            return .closed("WebSocket 连接已关闭")
+        }
+        let waiterID = UUID()
+        return await withCheckedContinuation { cont in
+            self.waiter = (waiterID, cont)
+            let delayNs = UInt64(max(timeoutSeconds, 0.05) * 1_000_000_000)
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: delayNs)
+                await self?.expireWaiter(id: waiterID)
+            }
+        }
+    }
+
+    func close() {
+        isClosed = true
+        readerTask?.cancel()
+        readerTask = nil
+        ws.cancel(with: .normalClosure, reason: nil)
+        if let pending = waiter {
+            waiter = nil
+            pending.cont.resume(returning: nil)
+        }
+    }
+}
+
 enum PlatformProtocolRouter {
     static let desktopChromeUA =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"

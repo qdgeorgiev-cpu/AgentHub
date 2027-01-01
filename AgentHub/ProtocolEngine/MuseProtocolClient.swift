@@ -878,7 +878,7 @@ enum MuseProtocolClient {
             state.needParagraphSep = !state.replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
             if !state.replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                let waitSecs: TimeInterval = (isIdleActivity(state.lastActivityCode) || state.chatStreamEnded) ? 2.2 : 3.8
+                let waitSecs: TimeInterval = (isIdleActivity(state.lastActivityCode) || state.chatStreamEnded) ? 1.0 : 2.0
                 state.settleDeadline = Date().addingTimeInterval(waitSecs)
             }
             return nil
@@ -906,7 +906,7 @@ enum MuseProtocolClient {
             state.sawMessageDone = true
             state.needParagraphSep = !state.replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             if !state.replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                state.settleDeadline = Date().addingTimeInterval(2.2)
+                state.settleDeadline = Date().addingTimeInterval(1.1)
             }
             return nil
 
@@ -928,7 +928,7 @@ enum MuseProtocolClient {
                 state.settleDeadline = nil
             } else if !isSubagent && isIdleActivity(code) && state.sawMessageDone {
                 if !state.replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    state.settleDeadline = Date().addingTimeInterval(1.6)
+                    state.settleDeadline = Date().addingTimeInterval(0.9)
                 }
             }
             return nil
@@ -1281,96 +1281,6 @@ enum MuseProtocolClient {
     }
 }
 
-// MARK: - Single-Reader WebSocket Buffer Actor (Safe Per-Read Timeouts on iOS 16+)
-
-private actor MuseWSReceiver {
-    enum Item {
-        case data(Data)
-        case text(String)
-        case closed(String)
-    }
-
-    private let ws: URLSessionWebSocketTask
-    private var readerTask: Task<Void, Never>?
-    private var queue: [Item] = []
-    private var waiter: (id: UUID, cont: CheckedContinuation<Item?, Never>)?
-    private var isClosed = false
-
-    init(ws: URLSessionWebSocketTask) {
-        self.ws = ws
-    }
-
-    func start() {
-        guard readerTask == nil else { return }
-        let socket = ws
-        readerTask = Task { [weak self] in
-            while !Task.isCancelled {
-                do {
-                    let message = try await socket.receive()
-                    guard let self else { return }
-                    switch message {
-                    case .data(let d):
-                        await self.enqueue(.data(d))
-                    case .string(let s):
-                        await self.enqueue(.text(s))
-                    @unknown default:
-                        continue
-                    }
-                } catch {
-                    guard let self else { return }
-                    await self.enqueue(.closed("Muse Noise 连接已关闭：\(error.localizedDescription)"))
-                    return
-                }
-            }
-        }
-    }
-
-    private func enqueue(_ item: Item) {
-        if let pending = waiter {
-            waiter = nil
-            pending.cont.resume(returning: item)
-        } else {
-            queue.append(item)
-        }
-    }
-
-    private func expireWaiter(id: UUID) {
-        if let pending = waiter, pending.id == id {
-            waiter = nil
-            pending.cont.resume(returning: nil)
-        }
-    }
-
-    func next(timeoutSeconds: Double) async -> Item? {
-        if !queue.isEmpty {
-            return queue.removeFirst()
-        }
-        if isClosed {
-            return .closed("Muse Noise 连接已关闭")
-        }
-        let waiterID = UUID()
-        return await withCheckedContinuation { cont in
-            self.waiter = (waiterID, cont)
-            let delayNs = UInt64(max(timeoutSeconds, 0.05) * 1_000_000_000)
-            Task { [weak self] in
-                try? await Task.sleep(nanoseconds: delayNs)
-                await self?.expireWaiter(id: waiterID)
-            }
-        }
-    }
-
-    func close() {
-        isClosed = true
-        readerTask?.cancel()
-        readerTask = nil
-        ws.cancel(with: .normalClosure, reason: nil)
-        if let pending = waiter {
-            waiter = nil
-            pending.cont.resume(returning: nil)
-        }
-    }
-}
-
 // MARK: - Muse Noise Encrypted Transport Connection
 
 private final class MuseNoiseConnection {
@@ -1387,7 +1297,7 @@ private final class MuseNoiseConnection {
     }
 
     private let ws: URLSessionWebSocketTask
-    private let receiver: MuseWSReceiver
+    private let receiver: ProtocolWSReceiver
     private let transport: NoiseTransport
     private var sendNonce: UInt64 = 0
     private var recvNonce: UInt64 = 0
@@ -1397,7 +1307,7 @@ private final class MuseNoiseConnection {
     private var queuedLines: [String] = []
     private var streamErrors: [UInt64: String] = [:]
 
-    private init(ws: URLSessionWebSocketTask, receiver: MuseWSReceiver, transport: NoiseTransport) {
+    private init(ws: URLSessionWebSocketTask, receiver: ProtocolWSReceiver, transport: NoiseTransport) {
         self.ws = ws
         self.receiver = receiver
         self.transport = transport
@@ -1416,7 +1326,7 @@ private final class MuseNoiseConnection {
         ws.maximumMessageSize = 8 * 1024 * 1024
         ws.resume()
 
-        let receiver = MuseWSReceiver(ws: ws)
+        let receiver = ProtocolWSReceiver(ws: ws)
         await receiver.start()
 
         let initiator = NoiseXXInitiator()
@@ -1551,7 +1461,7 @@ private final class MuseNoiseConnection {
         for i in 0..<total {
             let start = i * chunkSize
             let end = min((i + 1) * chunkSize, serviceReq.count)
-            let slice = serviceReq.subdata(in: start..<end)
+            let slice = Data(serviceReq[start..<end])
             let plain = SimplePbWriter()
                 .uint(1, chunkID)
                 .uint(2, UInt64(i))
@@ -1649,7 +1559,7 @@ private final class MuseNoiseConnection {
             var buf = streamLineBufs[streamID] ?? Data()
             buf.append(bytes)
             while let nlIndex = buf.firstIndex(of: 0x0A) {
-                let lineData = buf.subdata(in: buf.startIndex..<nlIndex)
+                let lineData = Data(buf[buf.startIndex..<nlIndex])
                 buf.removeSubrange(buf.startIndex...nlIndex)
                 if let rawLine = String(data: lineData, encoding: .utf8) {
                     enqueueCleanedLine(rawLine)

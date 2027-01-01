@@ -383,9 +383,7 @@ final class AssistantHubViewModel: ObservableObject {
         refreshingQuotaIDs.insert(assistant.id)
         defer { refreshingQuotaIDs.remove(assistant.id) }
 
-        let cookieHeader = await AccountCookieStore.shared.syncCookiesFromWebView(for: assistant)
-            ?? AccountCookieStore.shared.loadCookieHeader(for: assistant.id)
-            ?? ""
+        let cookieHeader = await AccountCookieStore.shared.resolveCookieHeaderFast(for: assistant)
 
         let outcome = await PlatformProtocolRouter.fetchStatusAndQuota(
             for: assistant,
@@ -477,9 +475,7 @@ final class AssistantHubViewModel: ObservableObject {
 
         activeProtocolTasks[assistant.id] = Task { [weak self] in
             guard let self else { return }
-            let cookieHeader = await AccountCookieStore.shared.syncCookiesFromWebView(for: currentAssistant)
-                ?? AccountCookieStore.shared.loadCookieHeader(for: currentAssistant.id)
-                ?? ""
+            let cookieHeader = await AccountCookieStore.shared.resolveCookieHeaderFast(for: currentAssistant)
 
             let outcome = await PlatformProtocolRouter.sendMessage(
                 prompt: trimmed,
@@ -520,9 +516,11 @@ final class AssistantHubViewModel: ObservableObject {
                     self.persist()
                 }
                 self.persistProtocolHistory(for: currentAssistant.id)
-                // 对话结束后静默同步最新额度
+                // 对话结束后异步静默同步最新额度，不阻塞当前对话收尾
                 if let latest = self.assistants.first(where: { $0.id == currentAssistant.id }) {
-                    await self.refreshQuota(for: latest, silent: true)
+                    Task { @MainActor [weak self] in
+                        await self?.refreshQuota(for: latest, silent: true)
+                    }
                 }
 
             case .needsAuth(let msg):

@@ -2,12 +2,13 @@ import Foundation
 
 /// Gemini 网页版原生协议客户端（基于 https://gemini.google.com）：
 /// - 使用导入或同步的 Google Cookie（含 __Secure-1PSID）获取 SNlM0e / bl / f.sid 令牌与账号邮箱
-/// - 支持原生 StreamGenerate 流式对话与多轮上下文记忆（gemini://cid/rid/rcid）
+/// - 严格使用 application/x-www-form-urlencoded 编码，防止提示词中的 + / & / = 损坏请求体
+/// - 缓存的 SNlM0e 失效时自动强制刷新一次并重试，支持多轮上下文记忆（gemini://cid/rid/rcid）
 enum GeminiProtocolClient {
     private static let appURL = "https://gemini.google.com/app"
     private static let generateURL =
         "https://gemini.google.com/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate"
-    private static let defaultBL = "boq_assistant-bard-web-server_20250101.00_p0"
+    private static let defaultBL = "boq_assistant-bard-web-server_20260101.00_p0"
 
     struct SessionInfo: Sendable {
         let snlm0e: String
@@ -78,7 +79,7 @@ enum GeminiProtocolClient {
             return .fallbackWebView("Gemini 地址无效")
         }
 
-        var req = URLRequest(url: url, timeoutInterval: 25)
+        var req = URLRequest(url: url, timeoutInterval: 22)
         req.httpMethod = "GET"
         req.networkServiceType = .responsiveData
         req.setValue(PlatformProtocolRouter.desktopChromeUA, forHTTPHeaderField: "User-Agent")
@@ -138,16 +139,49 @@ enum GeminiProtocolClient {
         cookieHeader: String,
         onProgress: @escaping @Sendable (String) -> Void
     ) async -> PlatformProtocolOutcome<PlatformProtocolReply> {
-        let session: SessionInfo
-        switch await resolveSession(accountID: accountID, cookieHeader: cookieHeader, forceRefresh: false) {
-        case .ok(let s):
-            session = s
-        case .needsAuth(let msg):
-            return .needsAuth(msg)
-        case .fallbackWebView(let msg):
-            return .fallbackWebView(msg)
+        let cleanCookie = cookieHeader.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // 若缓存的 SNlM0e 刚过期，自动强制刷新令牌并重试一次
+        for attempt in 0..<2 {
+            let forceRefresh = (attempt == 1)
+            let session: SessionInfo
+            switch await resolveSession(accountID: accountID, cookieHeader: cleanCookie, forceRefresh: forceRefresh) {
+            case .ok(let s):
+                session = s
+            case .needsAuth(let msg):
+                return .needsAuth(msg)
+            case .fallbackWebView(let msg):
+                return .fallbackWebView(msg)
+            }
+
+            let result = await performStreamGenerate(
+                prompt: prompt,
+                accountID: accountID,
+                session: session,
+                boundThreadState: boundThreadState,
+                cookieHeader: cleanCookie,
+                onProgress: onProgress
+            )
+            switch result {
+            case .needsAuth where attempt == 0:
+                await cache.remove(accountID)
+                continue
+            default:
+                return result
+            }
         }
 
+        return .needsAuth("Gemini 登录态已失效，请重新导入最新 Cookie。")
+    }
+
+    private static func performStreamGenerate(
+        prompt: String,
+        accountID: UUID,
+        session: SessionInfo,
+        boundThreadState: String,
+        cookieHeader: String,
+        onProgress: @escaping @Sendable (String) -> Void
+    ) async -> PlatformProtocolOutcome<PlatformProtocolReply> {
         let (cid, rid, rcid) = parseThreadState(boundThreadState)
         let innerArray: [Any] = [
             [prompt],
@@ -175,12 +209,11 @@ enum GeminiProtocolClient {
             return .fallbackWebView("Gemini 接口地址无效")
         }
 
-        var formParts = URLComponents()
-        formParts.queryItems = [
-            URLQueryItem(name: "at", value: session.snlm0e),
-            URLQueryItem(name: "f.req", value: fReq)
-        ]
-        let formBody = formParts.percentEncodedQuery ?? ""
+        // 严格表单编码（修复 + / & / = 未编码导致报错）
+        let formBody = ProtocolURLFormEncoder.encode([
+            ("at", session.snlm0e),
+            ("f.req", fReq)
+        ])
 
         var req = URLRequest(url: postURL, timeoutInterval: 120)
         req.httpMethod = "POST"
@@ -202,6 +235,9 @@ enum GeminiProtocolClient {
                 await cache.remove(accountID)
                 return .needsAuth("Gemini 登录态已失效，请重新导入 Cookie。")
             }
+            if http.statusCode == 429 {
+                return .fallbackWebView("当前账号触发 Gemini 频率/额度上限 (HTTP 429)，请稍后再试或切换另一个账号。")
+            }
             guard (200...299).contains(http.statusCode) else {
                 return .fallbackWebView("Gemini 返回 HTTP \(http.statusCode)")
             }
@@ -213,7 +249,10 @@ enum GeminiProtocolClient {
 
             for try await line in bytes.lines {
                 if Task.isCancelled { break }
-                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                var trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.hasPrefix(")]}'") {
+                    trimmed = String(trimmed.dropFirst(4)).trimmingCharacters(in: .whitespacesAndNewlines)
+                }
                 guard trimmed.hasPrefix("[") else { continue }
                 let parsed = parseFrameLine(trimmed)
                 if parsed.authError {

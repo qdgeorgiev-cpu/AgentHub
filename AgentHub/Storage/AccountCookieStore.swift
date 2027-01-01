@@ -228,11 +228,33 @@ final class AccountCookieStore: @unchecked Sendable {
         return nil
     }
 
+    /// 优先 0 延迟读取已保存的 Keychain Cookie，仅在本地为空时才触发 WebKit IPC 同步
+    func resolveCookieHeaderFast(for assistant: AIAssistant) async -> String {
+        if let saved = loadCookieHeader(for: assistant.id), !saved.isEmpty {
+            return saved
+        }
+        return await syncCookiesFromWebView(for: assistant) ?? ""
+    }
+
     // MARK: - WKHTTPCookieStore Bi-directional Sync
 
     @MainActor
     func injectCookies(_ items: [ParsedCookieItem], into assistant: AIAssistant) async {
         let store = WebViewConfigFactory.dataStore(for: assistant).httpCookieStore
+        let incomingNames = Set(items.map { $0.name.lowercased() })
+        let allowedDomains = assistant.platformKind.cookieDomains
+        if !allowedDomains.isEmpty {
+            let existing = await store.allCookies()
+            for old in existing {
+                let dom = old.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                let domainMatches = allowedDomains.contains { target in
+                    dom == target || dom.hasSuffix(".\(target)") || target.hasSuffix(".\(dom)")
+                }
+                if domainMatches && incomingNames.contains(old.name.lowercased()) {
+                    await store.deleteCookie(old)
+                }
+            }
+        }
         for item in items {
             var props: [HTTPCookiePropertyKey: Any] = [
                 .name: item.name,

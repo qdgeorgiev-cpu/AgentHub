@@ -2,7 +2,8 @@ import Foundation
 
 /// Cue (Manus) 原生协议客户端（基于 https://api.manus.im）：
 /// - 身份与积分额度：Connect-RPC UserService/UserInfo & GetAvailableCredits / GetFreeQuota
-/// - 原生流式对话：AgentsService/ListAgentsV2 -> Socket.IO v4 WebSocket (URLSessionWebSocketTask)
+/// - 原生流式对话：AgentsService/ListAgentsV2 -> Socket.IO v4 WebSocket (ProtocolWSReceiver 单协程超时缓冲)
+/// - 完整支持 eventsNotifyEventsAfter 批量帧拆包、user_message ACK 防历史回放污染、fromSnapshot 过滤与快速收尾
 enum CueProtocolClient {
     private static let webOrigin = "https://cue.im"
     private static let apiOrigin = "https://api.manus.im"
@@ -23,7 +24,7 @@ enum CueProtocolClient {
             return .fallbackWebView("Cue RPC 地址无效")
         }
 
-        var req = URLRequest(url: url, timeoutInterval: 25)
+        var req = URLRequest(url: url, timeoutInterval: 22)
         req.httpMethod = "POST"
         req.networkServiceType = .responsiveData
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -182,6 +183,182 @@ enum CueProtocolClient {
 
     // MARK: - Native Socket.IO WebSocket Chat
 
+    private struct StreamAccumulator {
+        let expectedUserMsgID: String
+        let sendStartedMs: Int64
+        var userMsgAcked: Bool = false
+        var userMsgAckTs: Int64?
+        var seenRunning: Bool = false
+        var settled: Bool = false
+        var errorMsg: String?
+
+        var streamOrder: [String] = []
+        var streamBuffers: [String: String] = [:]
+        var seenDeltaIDs: Set<String> = []
+        var lastContentAt: Date?
+
+        var combinedText: String {
+            streamOrder
+                .compactMap { streamBuffers[$0]?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .joined(separator: "\n\n")
+        }
+
+        mutating func pushFrame(_ box: [String: Any], targetSessionID: String) -> Bool {
+            if let sid = box["sessionId"] as? String, !sid.isEmpty, sid != targetSessionID {
+                return false
+            }
+
+            let topType = (box["type"] as? String) ?? ""
+            if topType == "agent_error" {
+                let msg = ((box["message"] as? String) ?? "Cue Agent 返回错误").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !msg.isEmpty { errorMsg = msg }
+                settled = true
+                return true
+            }
+
+            guard topType == "event", let ev = box["event"] as? [String: Any] else {
+                return false
+            }
+
+            let topID = box["id"] as? String
+            let evType = (ev["type"] as? String) ?? ""
+            if evType == "eventsNotifyEventsAfter" {
+                let arr = (ev["events"] as? [[String: Any]]) ?? (ev["items"] as? [[String: Any]]) ?? []
+                var anyChanged = false
+                for item in arr {
+                    let inner = (item["event"] as? [String: Any]) ?? item
+                    let innerTopID = item["id"] as? String
+                    if pushSingleEvent(inner, topID: innerTopID) {
+                        anyChanged = true
+                    }
+                }
+                return anyChanged
+            }
+
+            return pushSingleEvent(ev, topID: topID)
+        }
+
+        private mutating func pushSingleEvent(_ ev: [String: Any], topID: String?) -> Bool {
+            let evType = (ev["type"] as? String) ?? ""
+            let evTs = int64Value(ev["timestamp"])
+            let awaitingAck = !expectedUserMsgID.isEmpty && !userMsgAcked
+            let staleBeforeSend = evTs != nil && evTs! < (sendStartedMs - 2_000)
+
+            switch evType {
+            case "chatDelta":
+                if awaitingAck || staleBeforeSend { return false }
+                if let ackTs = userMsgAckTs, let ts = evTs, ts < ackTs { return false }
+                let sender = (ev["sender"] as? String) ?? "assistant"
+                guard sender == "assistant" else { return false }
+                let deltaID = (ev["id"] as? String) ?? ""
+                if !deltaID.isEmpty, !seenDeltaIDs.insert(deltaID).inserted { return false }
+
+                let targetID = (ev["targetEventId"] as? String) ?? "_default"
+                let chunk: String = {
+                    if let deltaObj = ev["delta"] as? [String: Any], let c = deltaObj["content"] as? String {
+                        return c
+                    }
+                    if let c = ev["content"] as? String { return c }
+                    return ""
+                }()
+                guard !chunk.isEmpty else { return false }
+
+                seenRunning = true
+                settled = false
+                if streamBuffers[targetID] == nil {
+                    streamOrder.append(targetID)
+                    streamBuffers[targetID] = ""
+                }
+                streamBuffers[targetID, default: ""] += chunk
+                lastContentAt = Date()
+                return true
+
+            case "chat":
+                let sender = (ev["sender"] as? String) ?? ""
+                if sender == "user" {
+                    let evID = (ev["id"] as? String) ?? ""
+                    if !evID.isEmpty && evID == expectedUserMsgID {
+                        userMsgAcked = true
+                        if let ts = evTs { userMsgAckTs = ts }
+                    }
+                    return false
+                }
+                guard !awaitingAck, !staleBeforeSend, sender == "assistant" else { return false }
+                if (ev["noRender"] as? Bool) == true
+                    || (ev["userCanceled"] as? Bool) == true
+                    || (ev["fromSnapshot"] as? Bool) == true {
+                    return false
+                }
+                if let ackTs = userMsgAckTs, let ts = evTs, ts < ackTs { return false }
+
+                let msgID = (ev["id"] as? String) ?? topID ?? "_default"
+                let content = extractEventContent(ev)
+                var changed = false
+                if !content.isEmpty {
+                    seenRunning = true
+                    settled = false
+                    if streamBuffers[msgID] == nil {
+                        streamOrder.append(msgID)
+                    }
+                    if streamBuffers[msgID] != content {
+                        streamBuffers[msgID] = content
+                        lastContentAt = Date()
+                        changed = true
+                    }
+                }
+                if let errType = ev["errorType"] as? String, !errType.trimmingCharacters(in: .whitespaces).isEmpty, errorMsg == nil {
+                    errorMsg = "Cue 响应异常：\(errType)"
+                }
+                return changed
+
+            case "statusUpdate", "sessionStatus":
+                if awaitingAck || staleBeforeSend { return false }
+                if (ev["fromSnapshot"] as? Bool) == true { return false }
+                let st = ((ev["agentStatus"] as? String) ?? (ev["status"] as? String) ?? "").lowercased()
+                if ["running", "thinking", "working", "pending"].contains(st) {
+                    seenRunning = true
+                    settled = false
+                    return false
+                }
+                if ["stopped", "idle", "completed", "finished", "waiting_for_user", "error"].contains(st) {
+                    if let ackTs = userMsgAckTs, let ts = evTs, ts < ackTs { return false }
+                    if st == "error" {
+                        let desc = ((ev["description"] as? String) ?? "Cue 任务运行出错").trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !desc.isEmpty { errorMsg = desc }
+                        settled = true
+                        return true
+                    }
+                    if seenRunning || userMsgAcked || !streamBuffers.isEmpty {
+                        settled = true
+                        return true
+                    }
+                }
+                return false
+
+            default:
+                return false
+            }
+        }
+
+        private func extractEventContent(_ ev: [String: Any]) -> String {
+            if let s = ev["content"] as? String, !s.isEmpty { return s }
+            if let s = ev["text"] as? String, !s.isEmpty { return s }
+            if let parts = ev["content"] as? [[String: Any]] {
+                let joined = parts.compactMap { ($0["text"] as? String) ?? ($0["content"] as? String) }.joined()
+                if !joined.isEmpty { return joined }
+            }
+            return ""
+        }
+
+        private func int64Value(_ raw: Any?) -> Int64? {
+            if let v = raw as? Int64 { return v }
+            if let v = raw as? Int { return Int64(v) }
+            if let v = raw as? Double { return Int64(v) }
+            return nil
+        }
+    }
+
     static func sendMessage(
         prompt: String,
         boundSessionUID: String,
@@ -195,6 +372,7 @@ enum CueProtocolClient {
 
         let token = extractToken(from: cleanCookie)
         var sessionUID = boundSessionUID.trimmingCharacters(in: .whitespacesAndNewlines)
+        var usedBound = !sessionUID.isEmpty
 
         if sessionUID.isEmpty {
             switch await resolveSessionUID(cookieHeader: cleanCookie, token: token) {
@@ -207,6 +385,48 @@ enum CueProtocolClient {
             }
         }
 
+        for attempt in 0..<2 {
+            if attempt > 0 {
+                guard usedBound else { break }
+                switch await resolveSessionUID(cookieHeader: cleanCookie, token: token) {
+                case .ok(let uid):
+                    sessionUID = uid
+                    usedBound = false
+                case .needsAuth(let msg):
+                    return .needsAuth(msg)
+                case .fallbackWebView(let msg):
+                    return .fallbackWebView(msg)
+                }
+            }
+
+            let outcome = await runSocketTurn(
+                prompt: prompt,
+                sessionUID: sessionUID,
+                cookieHeader: cleanCookie,
+                token: token,
+                onProgress: onProgress
+            )
+            switch outcome {
+            case .ok, .needsAuth:
+                return outcome
+            case .fallbackWebView(let msg):
+                if usedBound && attempt == 0 && (msg.contains("会话") || msg.contains("超时") || msg.contains("error")) {
+                    continue
+                }
+                return .fallbackWebView(msg)
+            }
+        }
+
+        return .fallbackWebView("Cue 对话发送失败，请切到「网页窗口」查看。")
+    }
+
+    private static func runSocketTurn(
+        prompt: String,
+        sessionUID: String,
+        cookieHeader: String,
+        token: String?,
+        onProgress: @escaping @Sendable (String) -> Void
+    ) async -> PlatformProtocolOutcome<PlatformProtocolReply> {
         var comps = URLComponents(string: wsBase)
         comps?.queryItems = [
             URLQueryItem(name: "EIO", value: "4"),
@@ -223,32 +443,61 @@ enum CueProtocolClient {
             return .fallbackWebView("Cue WebSocket 地址无效")
         }
 
-        var req = URLRequest(url: wsURL, timeoutInterval: 30)
-        req.setValue(cleanCookie, forHTTPHeaderField: "Cookie")
+        var req = URLRequest(url: wsURL, timeoutInterval: 20)
+        req.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
         req.setValue(webOrigin, forHTTPHeaderField: "Origin")
         req.setValue(PlatformProtocolRouter.desktopChromeUA, forHTTPHeaderField: "User-Agent")
         req.setValue(UUID().uuidString.lowercased(), forHTTPHeaderField: "x-client-id")
 
         let wsTask = APINetworkSession.streaming.webSocketTask(with: req)
+        wsTask.maximumMessageSize = 8 * 1024 * 1024
         wsTask.resume()
-        defer { wsTask.cancel(with: .normalClosure, reason: nil) }
+
+        let receiver = ProtocolWSReceiver(ws: wsTask)
+        await receiver.start()
+
+        func cleanup() async {
+            await receiver.close()
+        }
+
+        func nextText(timeout: Double) async -> Result<String?, String> {
+            guard let item = await receiver.next(timeoutSeconds: timeout) else {
+                return .success(nil)
+            }
+            switch item {
+            case .text(let s):
+                return .success(s)
+            case .data(let d):
+                return .success(String(data: d, encoding: .utf8) ?? "")
+            case .closed(let msg):
+                return .failure(msg)
+            }
+        }
 
         do {
             // 1. 等待 Engine.IO Open ("0{...}")
             var opened = false
             for _ in 0..<8 {
-                let text = try await receiveText(from: wsTask)
-                if text == "2" {
-                    try await wsTask.send(.string("3"))
-                    continue
-                }
-                if text.hasPrefix("0") {
-                    opened = true
+                switch await nextText(timeout: 10) {
+                case .failure(let err):
+                    await cleanup()
+                    return .fallbackWebView("Cue 实时通道断开：\(err)")
+                case .success(nil):
                     break
+                case .success(let text?):
+                    if text == "2" {
+                        try await wsTask.send(.string("3"))
+                        continue
+                    }
+                    if text.hasPrefix("0") {
+                        opened = true
+                    }
                 }
+                if opened { break }
             }
             guard opened else {
-                return .fallbackWebView("Cue Socket.IO 握手失败")
+                await cleanup()
+                return .fallbackWebView("Cue Socket.IO 握手超时")
             }
 
             // 2. 发送 Socket.IO CONNECT ("40{...}")
@@ -264,20 +513,28 @@ enum CueProtocolClient {
 
             var connected = false
             for _ in 0..<8 {
-                let text = try await receiveText(from: wsTask)
-                if text == "2" {
-                    try await wsTask.send(.string("3"))
-                    continue
-                }
-                if text.hasPrefix("40") {
-                    connected = true
+                switch await nextText(timeout: 10) {
+                case .failure(let err):
+                    await cleanup()
+                    return .fallbackWebView("Cue 鉴权连接中断：\(err)")
+                case .success(nil):
                     break
+                case .success(let text?):
+                    if text == "2" {
+                        try await wsTask.send(.string("3"))
+                        continue
+                    }
+                    if text.hasPrefix("40") {
+                        connected = true
+                    } else if text.hasPrefix("44") {
+                        await cleanup()
+                        return .needsAuth("Cue 实时通道鉴权失败，请重新登录或导入最新 Cookie / Token。")
+                    }
                 }
-                if text.hasPrefix("44") {
-                    return .needsAuth("Cue 实时通道鉴权失败，请重新登录或导入最新 Cookie。")
-                }
+                if connected { break }
             }
             guard connected else {
+                await cleanup()
                 return .fallbackWebView("Cue 实时通道确认超时")
             }
 
@@ -313,98 +570,109 @@ enum CueProtocolClient {
                 ] as [String: Any]
             ]
             guard let msgJSON = jsonString(from: msgPayload) else {
+                await cleanup()
                 return .fallbackWebView("构造 Cue 消息失败")
             }
             try await wsTask.send(.string("42\(msgJSON)"))
 
-            // 5. 流式接收回复
-            var streamOrder: [String] = []
-            var streamBuffers: [String: String] = [:]
-            var seenDeltaIDs = Set<String>()
+            // 5. 带超时保护的流式接收循环
+            var acc = StreamAccumulator(expectedUserMsgID: userMsgID, sendStartedMs: sendStartedMs)
             var lastEmitted = ""
-            let deadline = Date().addingTimeInterval(95)
+            let hardDeadline = Date().addingTimeInterval(120)
+            var idleDeadline = Date().addingTimeInterval(45)
+            var settleDeadline: Date?
 
-            while Date() < deadline {
+            while Date() < hardDeadline && Date() < idleDeadline {
                 if Task.isCancelled { break }
-                let text = try await receiveText(from: wsTask)
-                if text == "2" {
-                    try await wsTask.send(.string("3"))
-                    continue
-                }
-                guard text.hasPrefix("42"),
-                      let bracketIdx = text.firstIndex(of: "["),
-                      let arrData = String(text[bracketIdx...]).data(using: .utf8),
-                      let arr = try? JSONSerialization.jsonObject(with: arrData) as? [Any],
-                      arr.count >= 2,
-                      let eventName = arr[0] as? String, eventName == "message",
-                      let box = arr[1] as? [String: Any] else {
-                    continue
+
+                if let settle = settleDeadline, Date() >= settle {
+                    let final = acc.combinedText
+                    await cleanup()
+                    if !final.isEmpty {
+                        return .ok(PlatformProtocolReply(text: final, boundThreadID: sessionUID))
+                    }
+                    if let err = acc.errorMsg {
+                        return .fallbackWebView(err)
+                    }
+                    break
                 }
 
-                if let sid = box["sessionId"] as? String, !sid.isEmpty, sid != sessionUID {
-                    continue
+                // 若已收到文本但长时间未见后续状态包，6 秒静默自动收尾，避免死等
+                if settleDeadline == nil,
+                   let lastAt = acc.lastContentAt,
+                   !lastEmitted.isEmpty,
+                   Date().timeIntervalSince(lastAt) >= 8.0 {
+                    await cleanup()
+                    return .ok(PlatformProtocolReply(text: lastEmitted, boundThreadID: sessionUID))
                 }
 
-                let topType = (box["type"] as? String) ?? ""
-                if topType == "agent_error" {
-                    let errMsg = (box["message"] as? String) ?? "Cue Agent 返回错误"
+                let waitSecs: Double = {
+                    if let settle = settleDeadline {
+                        return max(0.08, min(settle.timeIntervalSinceNow, 0.5))
+                    }
+                    return 1.2
+                }()
+
+                switch await nextText(timeout: waitSecs) {
+                case .failure(let err):
+                    await cleanup()
                     if !lastEmitted.isEmpty {
                         return .ok(PlatformProtocolReply(text: lastEmitted, boundThreadID: sessionUID))
                     }
-                    return .fallbackWebView(errMsg)
-                }
+                    return .fallbackWebView("Cue 实时连接断开：\(err)")
 
-                guard topType == "event", let ev = box["event"] as? [String: Any] else { continue }
-                let evType = (ev["type"] as? String) ?? ""
+                case .success(nil):
+                    continue
 
-                if evType == "chatDelta" {
-                    let sender = (ev["sender"] as? String) ?? "assistant"
-                    guard sender == "assistant" else { continue }
-                    if let evTs = ev["timestamp"] as? Int64, evTs < sendStartedMs - 2000 { continue }
-                    let deltaID = (ev["id"] as? String) ?? ""
-                    if !deltaID.isEmpty, !seenDeltaIDs.insert(deltaID).inserted { continue }
-                    let targetID = (ev["targetEventId"] as? String) ?? "_default"
-                    if let deltaObj = ev["delta"] as? [String: Any],
-                       let chunk = deltaObj["content"] as? String, !chunk.isEmpty {
-                        if streamBuffers[targetID] == nil {
-                            streamOrder.append(targetID)
-                            streamBuffers[targetID] = ""
-                        }
-                        streamBuffers[targetID, default: ""] += chunk
-                        let combined = streamOrder.compactMap { streamBuffers[$0] }.joined(separator: "\n\n")
-                        if combined != lastEmitted {
-                            lastEmitted = combined
-                            onProgress(combined)
-                        }
+                case .success(let text?):
+                    if text == "2" {
+                        try? await wsTask.send(.string("3"))
+                        continue
                     }
-                } else if evType == "chat" {
-                    let sender = (ev["sender"] as? String) ?? ""
-                    if sender == "assistant",
-                       let content = ev["content"] as? String, !content.isEmpty {
-                        if let evTs = ev["timestamp"] as? Int64, evTs < sendStartedMs - 2000 { continue }
-                        let targetID = (ev["id"] as? String) ?? "_final"
-                        if streamBuffers[targetID] == nil {
-                            streamOrder.append(targetID)
-                        }
-                        streamBuffers[targetID] = content
-                        let combined = streamOrder.compactMap { streamBuffers[$0] }.joined(separator: "\n\n")
+                    guard text.hasPrefix("42"),
+                          let bracketIdx = text.firstIndex(of: "["),
+                          let arrData = String(text[bracketIdx...]).data(using: .utf8),
+                          let arr = try? JSONSerialization.jsonObject(with: arrData) as? [Any],
+                          arr.count >= 2,
+                          let eventName = arr[0] as? String, eventName == "message",
+                          let box = arr[1] as? [String: Any] else {
+                        continue
+                    }
+
+                    let changed = acc.pushFrame(box, targetSessionID: sessionUID)
+                    if changed || acc.userMsgAcked {
+                        idleDeadline = min(hardDeadline, Date().addingTimeInterval(45))
+                    }
+
+                    let combined = acc.combinedText
+                    if !combined.isEmpty && combined != lastEmitted {
                         lastEmitted = combined
                         onProgress(combined)
                     }
-                } else if evType == "statusUpdate" || evType == "sessionStatus" {
-                    let status = ((ev["status"] as? String) ?? (ev["agentStatus"] as? String) ?? "").lowercased()
-                    if ["stopped", "idle", "completed", "waiting_for_user", "finished"].contains(status),
-                       !lastEmitted.isEmpty {
-                        return .ok(PlatformProtocolReply(text: lastEmitted, boundThreadID: sessionUID))
+
+                    if acc.settled {
+                        if !combined.isEmpty {
+                            settleDeadline = Date().addingTimeInterval(0.45)
+                        } else if let err = acc.errorMsg {
+                            await cleanup()
+                            return .fallbackWebView(err)
+                        }
+                    } else {
+                        settleDeadline = nil
                     }
                 }
             }
 
+            await cleanup()
             if !lastEmitted.isEmpty {
                 return .ok(PlatformProtocolReply(text: lastEmitted, boundThreadID: sessionUID))
             }
+            if let err = acc.errorMsg {
+                return .fallbackWebView(err)
+            }
             return .fallbackWebView("Cue 回复等待超时，可切换「网页窗口」查看结果。")
         } catch {
+            await cleanup()
             return .fallbackWebView("Cue 实时连接异常：\(error.localizedDescription)")
         }
     }
@@ -457,18 +725,6 @@ enum CueProtocolClient {
             return .needsAuth(msg)
         case .fallbackWebView(let msg):
             return .fallbackWebView(msg)
-        }
-    }
-
-    private static func receiveText(from task: URLSessionWebSocketTask) async throws -> String {
-        let msg = try await task.receive()
-        switch msg {
-        case .string(let s):
-            return s
-        case .data(let d):
-            return String(data: d, encoding: .utf8) ?? ""
-        @unknown default:
-            return ""
         }
     }
 
