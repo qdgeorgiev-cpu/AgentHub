@@ -18,6 +18,15 @@
       "category": "productivity",
       "versions": [
         {
+          "version": "2.1.0",
+          "buildVersion": "6",
+          "date": "2027-01-01T00:34:56Z",
+          "localizedDescription": "feat(v2.1.0): add pure-Swift Muse Noise XX native chat protocol and remove Pickle preset",
+          "downloadURL": "https://github.com/qdgeorgiev-cpu/AgentHub/releases/download/v2.1.0-b6/AgentHub-unsigned.ipa",
+          "size": 2732525,
+          "minOSVersion": "16.0"
+        },
+        {
           "version": "2.0.0",
           "buildVersion": "5",
           "date": "2027-01-01T00:18:28Z",
