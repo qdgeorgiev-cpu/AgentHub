@@ -405,7 +405,7 @@ private struct IsolatedLoginWebView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> WKWebView {
-        let config = WebViewConfigFactory.makeConfiguration(for: assistant)
+        let config = WebViewConfigFactory.makeConfiguration(for: assistant, broadcastHandler: nil)
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.customUserAgent = UserAgentPresets.mobileSafari
         webView.allowsBackForwardNavigationGestures = true
