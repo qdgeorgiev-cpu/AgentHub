@@ -405,7 +405,11 @@ private struct IsolatedLoginWebView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> WKWebView {
-        let config = WebViewConfigFactory.makeConfiguration(for: assistant, broadcastHandler: nil)
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = WebViewConfigFactory.dataStore(for: assistant)
+        config.allowsInlineMediaPlayback = true
+        config.preferences.javaScriptCanOpenWindowsAutomatically = true
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.customUserAgent = UserAgentPresets.mobileSafari
         webView.allowsBackForwardNavigationGestures = true
