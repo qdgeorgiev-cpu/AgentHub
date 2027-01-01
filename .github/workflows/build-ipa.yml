@@ -8,6 +8,16 @@ on:
     paths-ignore:
       - "apps.json"
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "macOS Runner（macos-latest 拥堵时可切换备用节点）"
+        type: choice
+        default: macos-latest
+        options:
+          - macos-latest
+          - macos-15-intel
+          - macos-15
+          - macos-14
 
 permissions:
   contents: write
@@ -15,7 +25,7 @@ permissions:
 jobs:
   build-unsigned-ipa:
     name: Build AgentHub-unsigned.ipa
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
 
     steps:
       - name: Checkout repository
