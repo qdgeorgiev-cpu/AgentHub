@@ -18,6 +18,15 @@
       "category": "productivity",
       "versions": [
         {
+          "version": "2.3.1",
+          "buildVersion": "10",
+          "date": "2027-01-01T10:11:25Z",
+          "localizedDescription": "fix(muse): simplify resetEpoch expression for Swift type-checker",
+          "downloadURL": "https://github.com/qdgeorgiev-cpu/AgentHub/releases/download/v2.3.1-b10/AgentHub-unsigned.ipa",
+          "size": 2914711,
+          "minOSVersion": "16.0"
+        },
+        {
           "version": "2.3.0",
           "buildVersion": "9",
           "date": "2027-01-01T05:05:12Z",
